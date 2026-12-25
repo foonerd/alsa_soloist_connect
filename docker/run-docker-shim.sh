@@ -1,6 +1,9 @@
 #!/bin/bash
 # Builds the purpose-driven Pulse shim in a Bookworm container.
 # Usage: ./docker/run-docker-shim.sh <arch> [--verbose]
+#
+# Output: out/<arch>/libpulse.so.0 and out/<arch>/SOURCE_REVISION, the commit
+# the library was built from. Nothing else in the tree is written.
 
 set -e
 
@@ -87,40 +90,11 @@ docker run --rm --platform="$PLATFORM" \
 echo "[+] Build complete for $ARCH"
 ls -lh "$OUTPUT_DIR"
 
-PAYLOAD_DIR="soloist_connect/alsa-lib/$ARCH"
-echo "[+] Installing into $PAYLOAD_DIR"
-mkdir -p "$PAYLOAD_DIR"
 for f in "${PAYLOAD_FILES[@]}"; do
   if [ ! -f "$OUTPUT_DIR/$f" ]; then
     echo "[!] ERROR: build did not produce $OUTPUT_DIR/$f"
     exit 1
   fi
-  cp -a "$OUTPUT_DIR/$f" "$PAYLOAD_DIR/$f"
 done
-for existing in "$PAYLOAD_DIR"/*; do
-  [ -e "$existing" ] || continue
-  name="$(basename "$existing")"
-  keep=0
-  for f in "${PAYLOAD_FILES[@]}"; do
-    if [ "$name" = "$f" ]; then
-      keep=1
-      break
-    fi
-  done
-  if [ "$keep" -eq 0 ]; then
-    echo "[+] Removing undeclared payload file: $name"
-    rm -rf "$existing"
-  fi
-done
-FAIL=0
-for f in "${PAYLOAD_FILES[@]}"; do
-  if ! cmp -s "$OUTPUT_DIR/$f" "$PAYLOAD_DIR/$f"; then
-    echo "[!] ERROR: $f differs between build output and payload"
-    FAIL=1
-  fi
-done
-if [ "$FAIL" -ne 0 ]; then
-  exit 1
-fi
-echo "[+] Payload verified"
-echo "[+] shim revision: $(cat "$PAYLOAD_DIR/SOURCE_REVISION")"
+echo "[+] shim revision: $(cat "$OUTPUT_DIR/SOURCE_REVISION")"
+echo "[+] sha256: $(sha256sum "$OUTPUT_DIR/libpulse.so.0" | cut -d' ' -f1)  $OUTPUT_DIR/libpulse.so.0"

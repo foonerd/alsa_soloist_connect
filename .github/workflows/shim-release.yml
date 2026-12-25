@@ -4,9 +4,10 @@ name: shim release
 # same Debian 12 containers the workstation uses, gates each library on its
 # runtime links, runs the regression tests where the source carries them,
 # archives each payload and publishes one GitHub release carrying the three
-# archives with their digests. Run by hand it builds everything and
-# publishes nothing. The plugin's own release train is release.yml; it
-# takes its shim from one of these releases.
+# archives and the three bare libraries with their digests. The build writes
+# out/ and dist/ and nothing else; a step fails the run if it did. Run by
+# hand it builds everything and publishes nothing. The plugin's own release
+# train is release.yml; it takes its shim from one of these releases.
 on:
   push:
     tags: ["shim-v*"]
@@ -50,10 +51,16 @@ jobs:
             -v "$PWD:/src:ro" soloist-shim-builder:${{ matrix.arch }} \
             bash /src/scripts/check-shim.sh
       - run: scripts/shim-release.sh archive ${{ matrix.arch }}
+      - name: Nothing was written outside out/ and dist/
+        run: |
+          stray=$(git status --porcelain --ignored | grep -v -x -e '!! out/' -e '!! dist/' || true)
+          [ -z "$stray" ] || { echo "the build wrote outside out/ and dist/:" >&2; echo "$stray" >&2; exit 1; }
       - uses: actions/upload-artifact@v7
         with:
           name: shim-${{ matrix.arch }}
-          path: dist/soloist-shim-*.tar.gz
+          path: |
+            dist/soloist-shim-*.tar.gz
+            dist/libpulse-*.so.0
           if-no-files-found: error
 
   publish:
@@ -72,13 +79,13 @@ jobs:
           path: dist
       - name: Every asset's digest in SHA256SUMS
         run: |
-          (cd dist && sha256sum soloist-shim-*.tar.gz > SHA256SUMS && cat SHA256SUMS)
+          (cd dist && sha256sum soloist-shim-*.tar.gz libpulse-*.so.0 > SHA256SUMS && cat SHA256SUMS)
       - name: Release notes
         run: |
           version="${GITHUB_REF_NAME#shim-v}"
           {
             printf 'Pulse shim %s: `libpulse.so.0` for Spotify Soloist, built from `shim/` at %s in Debian 12 containers. Runtime link is `libasound` and libc only.\n\n' "$version" "$(git rev-parse HEAD)"
-            printf 'One archive per userspace, each holding `libpulse.so.0`, `SOURCE_REVISION` and `LICENSE`: `amd64` (x86_64), `arm64` (aarch64), `armhf` (armv7l). `SHA256SUMS` carries their digests. The contract, the environment and how to install it on any Linux are in `shim/README.md`; the changes in `shim/CHANGELOG.md`.\n'
+            printf 'One archive per userspace, each holding `libpulse.so.0`, `SOURCE_REVISION` and `LICENSE`: `amd64` (x86_64), `arm64` (aarch64), `armhf` (armv7l). The same library is also here on its own as `libpulse-<arch>.so.0`, to be saved as `libpulse.so.0`. `SHA256SUMS` carries the digest of every file. The contract, the environment and how to install it on any Linux are in `shim/README.md`; the changes in `shim/CHANGELOG.md`.\n'
             cat .github/release-footer.md
           } > dist/notes.md
       # Published as a pre-release, as the plugin is: promoted by hand once
@@ -90,4 +97,5 @@ jobs:
           body_path: dist/notes.md
           files: |
             dist/soloist-shim-*.tar.gz
+            dist/libpulse-*.so.0
             dist/SHA256SUMS

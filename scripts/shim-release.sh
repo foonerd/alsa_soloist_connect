@@ -10,15 +10,19 @@
 # A shim release is the tag shim-v<version> on this repository, built and
 # published by .github/workflows/shim-release.yml: one archive per
 # architecture, soloist-shim-<version>-<arch>.tar.gz, holding libpulse.so.0,
-# SOURCE_REVISION and LICENSE, with the digests in SHA256SUMS. The plugin
-# payload is the first two; LICENSE rides along for whoever unpacks the
-# archive on its own.
+# SOURCE_REVISION and LICENSE, and the same library on its own as
+# libpulse-<arch>.so.0, for a consumer that downloads one file by address and
+# digest. SHA256SUMS carries the digest of every asset. The plugin payload is
+# the first two members of the archive; LICENSE rides along for whoever
+# unpacks the archive on its own.
 #
 # version  prints the shim version, CMake's VERSION in shim/CMakeLists.txt.
 # archive  takes out/<arch>/ as docker/run-docker-shim.sh leaves it and writes
-#          the archive into dist/. The build must be of HEAD with a clean
-#          shim/, so SOURCE_REVISION names the commit the archive came from.
-#          The archive is reproducible: entries sorted, owner 0:0, mtime the
+#          the archive into dist/, and beside it the bare library,
+#          dist/libpulse-<arch>.so.0, the same bytes as the archive's
+#          libpulse.so.0. The build must be of HEAD with a clean shim/, so
+#          SOURCE_REVISION names the commit the archive came from. The
+#          archive is reproducible: entries sorted, owner 0:0, mtime the
 #          commit time, gzip without a name or timestamp.
 # pin      downloads one release's archives, checks them against its
 #          SHA256SUMS, unpacks them into soloist_connect/alsa-lib/<arch>/ and
@@ -86,7 +90,7 @@ payload_paths() {
 }
 
 archive() {
-  local arch=$1 v out head rev tarball f
+  local arch=$1 v out head rev tarball bare f
   arch_ok "$arch"
   v=$(version)
   out=out/$arch
@@ -103,6 +107,9 @@ archive() {
       --mtime="@$(git log -1 --format=%ct)" -cf - \
       -C "$out" "${PAYLOAD[@]}" -C "$ROOT" LICENSE | gzip -n -9 > "$tarball"
   echo "shim-release: $tarball: $(stat -c %s "$tarball") bytes, sha256 $(sha256sum "$tarball" | cut -d' ' -f1), from $rev"
+  bare=dist/libpulse-$arch.so.0
+  cp "$out/libpulse.so.0" "$bare"
+  echo "shim-release: $bare: $(stat -c %s "$bare") bytes, sha256 $(sha256sum "$bare" | cut -d' ' -f1), from $rev"
 }
 
 pin_tag() {

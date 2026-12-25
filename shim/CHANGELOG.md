@@ -2,6 +2,11 @@
 
 All notable changes to the Pulse shim, `libpulse.so.0` for Spotify Soloist on ALSA. The format follows Keep a Changelog; versions follow Semantic Versioning. Each version is a release `shim-v<version>` on this repository; the Volumio plugin pins one of them and has its own changelog.
 
+## Unreleased
+
+- No change to the library. The build writes `out/<arch>/` only and no longer installs into the Volumio plugin's tree.
+- From the next release, each release also carries the bare library per architecture, `libpulse-<arch>.so.0`, with its digest in `SHA256SUMS`.
+
 ## [0.2.13] - 2026-11-05, pre-release
 
 - **A delay that rose is a card still playing.** `snd_pcm_delay` is a pointer estimate and can step up by a frame or two on a hardware card that is consuming; 0.2.12 read any figure that had not fallen as the stuck plugin and ended the spell early, a smaller form of the cork it had just removed. Only a figure exactly where it was is stuck now; a risen one is waited out like a fallen one, and the cap of twice the buffer still ends a figure that only climbs. Found in review of 0.2.12 before anyone heard it.

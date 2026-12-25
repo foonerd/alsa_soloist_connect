@@ -436,6 +436,13 @@ artefact is `soloist-shim-<version>-<arch>.tar.gz`, one per userspace:
 `libpulse.so.0`, `SOURCE_REVISION` and `LICENSE`; `SHA256SUMS` on the
 release page carries the digests.
 
+From the release after 0.2.13 each release also carries the library on
+its own, `libpulse-<arch>.so.0`, the same bytes as the `libpulse.so.0` in
+the archive of that architecture, with its digest in the same
+`SHA256SUMS`. It is for a build system that takes one file by address and
+digest and does not unpack archives. Save it as `libpulse.so.0`: that is
+the name Soloist loads.
+
 What you pin is the tag and the `SOURCE_REVISION` inside the archive;
 they identify the bytes. The soname is `libpulse.so.0` and does not
 change. `SOVERSION` is 0. The version of any product that bundles this
@@ -508,10 +515,9 @@ the same images CI uses:
 ./docker/run-docker-shim.sh amd64 # one
 ```
 
-Output lands in `out/<arch>/` and, for the Volumio plugin's tree, in
-`soloist_connect/alsa-lib/<arch>/`. `scripts/shim-release.sh archive
-<arch>` turns an `out/<arch>/` built from a clean checkout into the
-release archive.
+Output lands in `out/<arch>/` and nowhere else. `scripts/shim-release.sh
+archive <arch>` turns an `out/<arch>/` built from a clean checkout into
+the release archive and the bare library, in `dist/`.
 
 ## Tests
 

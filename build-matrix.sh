@@ -1,6 +1,7 @@
 #!/bin/bash
-# Build the in-tree Pulse shim for every Volumio 4 architecture
-# (amd64, arm64, armhf). Same matrix style as peppyalsa-builds/build-matrix.sh.
+# Build the Pulse shim for every architecture the releases ship (amd64,
+# arm64, armhf) into out/<arch>/. Same matrix style as
+# peppyalsa-builds/build-matrix.sh.
 
 set -e
 
@@ -12,7 +13,7 @@ for arg in "$@"; do
 done
 
 echo "========================================"
-echo "Pulse shim build matrix (Volumio 4 / Bookworm)"
+echo "Pulse shim build matrix (Debian 12 containers)"
 echo "========================================"
 echo ""
 
@@ -31,13 +32,13 @@ echo "========================================"
 echo "Build matrix complete"
 echo "========================================"
 echo ""
-echo "Payload (installed and verified by run-docker-shim.sh):"
+echo "Output:"
 for ARCH in "${ARCHITECTURES[@]}"; do
-  PAYLOAD_DIR="soloist_connect/alsa-lib/$ARCH"
+  PAYLOAD_DIR="out/$ARCH"
   if [ -d "$PAYLOAD_DIR" ]; then
     echo "  $PAYLOAD_DIR/"
     # Indent with a builtin loop, not sed.
-    md5sum "$PAYLOAD_DIR"/libpulse*.so.0 2>/dev/null | while IFS= read -r line; do
+    sha256sum "$PAYLOAD_DIR"/libpulse*.so.0 2>/dev/null | while IFS= read -r line; do
       printf '    %s\n' "$line"
     done
   fi

@@ -88,8 +88,6 @@ flowchart LR
     Build --> Cmake["cmake shim/"]
     Cmake --> Gate["ldd gate: libasound and libc only"]
     Gate --> Out["out/ARCH/"]
-    Out --> Install["soloist_connect/alsa-lib/ARCH/"]
-    Install --> Verify["byte-for-byte verify"]
 ```
 
 All three architectures:
@@ -105,12 +103,10 @@ One architecture:
 ./docker/run-docker-shim.sh amd64 --verbose
 ```
 
-The build installs its output into `soloist_connect/alsa-lib/<arch>/` and compares every file byte-for-byte afterwards.
-A mismatch or a missing file fails the build.
-There is no manual copy step, deliberately: when there was one, a stale shim shipped while the build log looked correct.
+The build writes `out/<arch>/libpulse.so.0` and `out/<arch>/SOURCE_REVISION`, the git commit the library was built from, and nothing else in the tree.
+A missing file fails the build.
 
-The git commit that produced each payload is recorded in `soloist_connect/alsa-lib/<arch>/SOURCE_REVISION`.
-The committed payload is the pinned shim release, described under [Shim releases](#shim-releases); a workstation build that installs into the tree is for development, and `scripts/check.sh` fails until the tree is pinned to a release again, so a hand-built library never reaches a zip.
+A build does not touch the plugin tree. The payload in `soloist_connect/alsa-lib/<arch>/` is the pinned shim release, described under [Shim releases](#shim-releases), and only `scripts/shim-release.sh pin` moves it; `scripts/check.sh` fails on any other library there, so a hand-built one never reaches a zip.
 
 ### The ldd gate
 
@@ -124,6 +120,7 @@ The build images carry `libasound2-dev` and a toolchain, and nothing else. glib 
 
 The shim has its own release line, separate from the plugin's. A tag `shim-v<version>` runs [`shim-release.yml`](.github/workflows/shim-release.yml): the three architectures are built from that commit by `docker/run-docker-shim.sh` on GitHub's runners, the ARM containers under QEMU as on a workstation, each library passes the ldd gate, the regression tests run in the same container where the source carries them, and one GitHub release carries `soloist-shim-<version>-<arch>.tar.gz` for `amd64`, `arm64` and `armhf` with their digests in `SHA256SUMS`.
 Each archive holds `libpulse.so.0`, `SOURCE_REVISION` and `LICENSE`; the plugin's payload is the first two.
+From the release after 0.2.13 the same library is also published on its own, as `libpulse-<arch>.so.0` with its digest in the same `SHA256SUMS`, for a consumer that takes one file by address and digest.
 The tag must name the `VERSION` in `shim/CMakeLists.txt` and the heading of `shim/README.md`.
 The release is published as a pre-release and promoted by hand; run from the Actions tab, the workflow builds everything and publishes nothing.
 `ci.yml` compiles the amd64 library on every push and pull request, so a change under `shim/` is built before it is tagged.
@@ -133,7 +130,7 @@ The release is published as a pre-release and promoted by hand; run from the Act
 | Verb | What |
 |---|---|
 | `version` | The shim version, from `shim/CMakeLists.txt`. |
-| `archive <arch>` | `out/<arch>/` as the Docker build leaves it, into `dist/soloist-shim-<version>-<arch>.tar.gz`. Reproducible: sorted entries, owner 0:0, the commit time as mtime, gzip without a name or timestamp. Refuses a build that is not of HEAD or a `shim/` with uncommitted changes. |
+| `archive <arch>` | `out/<arch>/` as the Docker build leaves it, into `dist/soloist-shim-<version>-<arch>.tar.gz`, and the bare library beside it as `dist/libpulse-<arch>.so.0`. Reproducible: sorted entries, owner 0:0, the commit time as mtime, gzip without a name or timestamp. Refuses a build that is not of HEAD or a `shim/` with uncommitted changes. |
 | `pin <tag>` | Downloads that release's archives, checks them against its `SHA256SUMS`, unpacks them into `soloist_connect/alsa-lib/<arch>/` and writes `soloist_connect/alsa-lib/RELEASE`: the tag on the first line, then the digest of each archive and of each unpacked file. |
 | `fetch [dir]` | Downloads the archives the pin names into `dir` (`dist/shim`), checks them against the pin and unpacks them. `scripts/package.sh <target> --shim dir` then refuses a zip whose payload is not that release byte for byte. |
 | `verify [dir]` | The payload in `dir` (`soloist_connect/alsa-lib`) against the pin, and both `alsa-lib/SOURCE.md` files state the pinned version. |
