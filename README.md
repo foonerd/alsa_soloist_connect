@@ -1,21 +1,28 @@
 # alsa_soloist_connect
 
-Build system and source for the **Spotify Soloist Connect** plugin for Volumio 4.
+**ALSA output for Spotify Soloist: the Pulse shim, `libpulse.so.0`.**
 
-The plugin turns a Raspberry Pi or x86 Volumio 4 device into a Spotify Connect endpoint using [Spotify Soloist](https://developer.spotify.com/documentation/soloist), with audio leaving through `pcm.volumio`.
-There is no PulseAudio daemon and no PipeWire on the device.
+> **The Volumio plugin has moved.** Spotify Soloist Connect, the Volumio plugin that was developed in this repository, is maintained by Volumio since 23 December 2026.
+>
+> - **To install it**, use the plugin store on a Volumio 4 player: **Plugins → Music Services → Spotify Soloist Connect**. This repository is no longer an install source.
+> - **Its source and its problem reports** are Volumio's, in the `soloist_connect` folder of [volumio-plugins-sources-bookworm](https://github.com/volumio/volumio-plugins-sources-bookworm).
+> - **Its history, and the best effort build for Volumio 3**, are in [volumio_soloist_connect](https://github.com/foonerd/volumio_soloist_connect).
+>
+> The plugin tree here, `soloist_connect/` and `buster/`, is frozen at 0.9.11 and leaves the main branch on **31 January 2027**. The releases `v0.9.3` to `v0.9.11` and the tag `pre-split` stay.
+>
+> A script that downloads `soloist_connect/alsa-lib/<arch>/libpulse.so.0` from the main branch has to move before that date. The same file is a release asset whose address does not change: `https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v0.2.13/libpulse-<arch>.so.0`.
 
-This repository holds the plugin and the in-tree Pulse shim. Cutting-edge work and bugfixes stay here. An accepted build is published to the Volumio plugin store as a separate process.
+This repository continues as the home of the Pulse shim alone: one `libpulse.so.0` that implements the PulseAudio client functions [Spotify Soloist](https://developer.spotify.com/documentation/soloist) uses on top of ALSA. With it Soloist plays into any ALSA device, with no PulseAudio and no PipeWire on the system. It is the same library on Volumio, moOde, piCorePlayer or a distribution of your own.
 
-> **Cutting-edge, version 0.9.11.** The store package stays 0.9.1 until this build is accepted.
-> The store package, when published, is a separately accepted build.
+- The guide, from the first download to diagnostics, is [`shim/README.md`](shim/README.md).
+- The releases are the `shim-v` tags on the [releases page](https://github.com/foonerd/alsa_soloist_connect/releases).
+- The changes are in [`shim/CHANGELOG.md`](shim/CHANGELOG.md).
 
 > **Unofficial project.**
 > Not affiliated with, endorsed by or sponsored by Spotify AB.
 > See [Trademarks](#trademarks) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-User-facing documentation lives in [`soloist_connect/README.md`](soloist_connect/README.md), which ships inside the plugin package.
-This document is for people building or modifying the plugin.
+Until the plugin tree leaves, the rest of this document describes the repository as it stands: how the shim is built and released, and the developer notes on the plugin as it was at 0.9.11.
 
 ---
 
@@ -48,7 +55,7 @@ PulseAudio is never installed, and the system glibc is never modified.
 | Path | What |
 |---|---|
 | `shim/` | Pulse shim 0.2.13 source, its contract for any ALSA host, and its changelog. See [`shim/README.md`](shim/README.md). The plugin ships the release named in `soloist_connect/alsa-lib/RELEASE`. |
-| `soloist_connect/` | The Volumio plugin. This is what gets zipped and installed. |
+| `soloist_connect/` | The Volumio plugin as it stood at 0.9.11. Frozen; it leaves the main branch on 31 January 2027. |
 | `soloist_connect/README.md` | User-facing documentation, ships with the package. |
 | `soloist_connect/LICENSE` | MIT, ships with the package. |
 | `soloist_connect/index.js` | Plugin controller: daemon lifecycle, WebSocket client, state mapping, queue mode, browse tile. |
@@ -60,7 +67,7 @@ PulseAudio is never installed, and the system glibc is never modified.
 | `docker/run-docker-shim.sh` | Live builder. Compiles `shim/` in a Bookworm container. |
 | `scripts/build-shim.sh` | Runs inside the container. |
 | `build-matrix.sh` | Builds all three architectures. |
-| `buster/` | The best effort Volumio 3 (buster) build: whole files laid over `soloist_connect/` at packaging time, and its own README. Neither build mentions the other; the versions are lock step. |
+| `buster/` | The best effort Volumio 3 (buster) build as it stood at 0.9.11: whole files laid over `soloist_connect/` at packaging time, and its own README. Frozen; it continues in [volumio_soloist_connect](https://github.com/foonerd/volumio_soloist_connect). |
 | `scripts/package.sh`, `scripts/check.sh`, `scripts/release-notes.sh` | The release train: assemble a zip per target, the workshop pass CI runs, the notes from `CHANGELOG.md`. |
 | `scripts/shim-release.sh` | The shim release line: archive a build, pin a release into the plugin tree, fetch and verify the pinned one. See [Shim releases](#shim-releases). |
 | `.github/workflows/` | `ci.yml` on every push, `release.yml` on a `v*` tag, `shim-release.yml` on a `shim-v*` tag. |
@@ -174,38 +181,9 @@ Environment names stay `APULSE_*`. They are historical; renaming is a later chan
 
 ## Packaging and install
 
-`volumio plugin install` must be run from the plugin tree (`soloist_connect/`), where `package.json` lives.
+The plugin is installed from the Volumio plugin store: **Plugins → Music Services** → **Spotify Soloist Connect**. The store carries Volumio's current version. The tree in this repository stops at 0.9.11 and is not an install source.
 
-### Store (accepted stable)
-
-In Volumio: **Plugins → Music Services** → **Spotify Soloist Connect**.
-
-That package can lag this repository.
-
-### Cutting edge - git
-
-```
-cd /home/volumio
-git clone --depth 1 --filter=blob:none --sparse https://github.com/foonerd/alsa_soloist_connect.git
-cd alsa_soloist_connect
-git sparse-checkout set soloist_connect
-cd soloist_connect
-volumio plugin install
-```
-
-### Cutting edge - GitHub zip
-
-```
-cd /home/volumio
-wget -O alsa_soloist_connect-main.zip https://github.com/foonerd/alsa_soloist_connect/archive/refs/heads/main.zip
-miniunzip alsa_soloist_connect-main.zip
-cd alsa_soloist_connect-main/soloist_connect
-volumio plugin install
-```
-
-If the zip is already in `/home/volumio`, skip `wget` and run `miniunzip` on that file. The archive unpacks to `alsa_soloist_connect-main/soloist_connect/`.
-
-### Replacing a previous git or zip install
+### Moving from a git or zip install of this repository
 
 1. Uninstall the plugin from the Volumio UI.
 2. Remove the old checkout, if it is still on the device:
@@ -215,7 +193,7 @@ cd /home/volumio
 sudo rm -rf alsa_soloist_connect alsa_soloist_connect-main
 ```
 
-3. Reboot, then install again with git or zip as above.
+3. Reboot, then install the plugin from the store.
 
 ### What the installer does
 
@@ -251,6 +229,8 @@ Notable points:
 ---
 
 ### Release zips
+
+No further plugin release is made from this repository; 0.9.11 is the last. This is how 0.9.3 to 0.9.11 were made.
 
 A tag `v<version>` on `main` runs `release.yml`: the checks on Node 14 and Node 20, the shell lint, then two zips, published as a pre-release with `SHA256SUMS` and the notes from `CHANGELOG.md`.
 
@@ -568,8 +548,9 @@ Please route reports to the project that can act on them.
 
 | Symptom | Where it belongs |
 |---|---|
-| Plugin behaviour, packaging, install, Volumio integration | this repository |
-| Pulse shim (`libpulse.so.0`) playback, xruns, stop hangs | this repository |
+| The plugin on Volumio 4: behaviour, packaging, install, Volumio integration | Volumio, through the `soloist_connect` folder of [volumio-plugins-sources-bookworm](https://github.com/volumio/volumio-plugins-sources-bookworm) |
+| The Volumio 3 build | [volumio_soloist_connect](https://github.com/foonerd/volumio_soloist_connect) says where |
+| Pulse shim (`libpulse.so.0`) playback, xruns, stop hangs, on any system | [Issues](https://github.com/foonerd/alsa_soloist_connect/issues) in this repository |
 | Soloist client bugs and crashes | [spotify/soloist issues](https://github.com/spotify/soloist/issues) (issue creation is currently restricted) |
 | Soloist questions, support, feature requests | the [Spotify Developer Community](https://developer.spotify.com/community) thread linked from the Soloist docs |
 | Spotify account, playback rights, Connect behaviour | Spotify support |
@@ -620,3 +601,4 @@ No affiliation, endorsement or sponsorship is claimed or implied.
 
 - [wheaten](https://github.com/wheaten/) started this work.
 - [nerd](https://github.com/foonerd/) took it over and carried it to the Volumio 4 ALSA path.
+- Volumio maintains the plugin from 0.9.12 on.
