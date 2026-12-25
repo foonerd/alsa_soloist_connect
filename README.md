@@ -127,7 +127,7 @@ The build images carry `libasound2-dev` and a toolchain, and nothing else. glib 
 
 The shim has its own release line, separate from the plugin's. A tag `shim-v<version>` runs [`shim-release.yml`](.github/workflows/shim-release.yml): the three architectures are built from that commit by `docker/run-docker-shim.sh` on GitHub's runners, the ARM containers under QEMU as on a workstation, each library passes the ldd gate, the regression tests run in the same container where the source carries them, and one GitHub release carries `soloist-shim-<version>-<arch>.tar.gz` for `amd64`, `arm64` and `armhf` with their digests in `SHA256SUMS`.
 Each archive holds `libpulse.so.0`, `SOURCE_REVISION` and `LICENSE`; the plugin's payload is the first two.
-From the release after 0.2.13 the same library is also published on its own, as `libpulse-<arch>.so.0` with its digest in the same `SHA256SUMS`, for a consumer that takes one file by address and digest.
+The same library is also published on its own, as `libpulse-<arch>.so.0`, for a consumer that takes one file by address and digest. Release 0.2.13 carries the three with their digests in `SHA256SUMS-libpulse`, added beside its original `SHA256SUMS`; from the next release on the digests are in `SHA256SUMS` itself.
 The tag must name the `VERSION` in `shim/CMakeLists.txt` and the heading of `shim/README.md`.
 The release is published as a pre-release and promoted by hand; run from the Actions tab, the workflow builds everything and publishes nothing.
 `ci.yml` compiles the amd64 library on every push and pull request, so a change under `shim/` is built before it is tagged.

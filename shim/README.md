@@ -436,12 +436,14 @@ artefact is `soloist-shim-<version>-<arch>.tar.gz`, one per userspace:
 `libpulse.so.0`, `SOURCE_REVISION` and `LICENSE`; `SHA256SUMS` on the
 release page carries the digests.
 
-From the release after 0.2.13 each release also carries the library on
-its own, `libpulse-<arch>.so.0`, the same bytes as the `libpulse.so.0` in
-the archive of that architecture, with its digest in the same
-`SHA256SUMS`. It is for a build system that takes one file by address and
-digest and does not unpack archives. Save it as `libpulse.so.0`: that is
-the name Soloist loads.
+From 0.2.13 on, each release also carries the library on its own,
+`libpulse-<arch>.so.0`, the same bytes as the `libpulse.so.0` in the
+archive of that architecture. It is for a build system that takes one
+file by address and digest and does not unpack archives. Save it as
+`libpulse.so.0`: that is the name Soloist loads. On release 0.2.13 the
+digests of the three are in `SHA256SUMS-libpulse`, added beside the
+release's original `SHA256SUMS`; from the next release on they are in
+`SHA256SUMS` itself.
 
 What you pin is the tag and the `SOURCE_REVISION` inside the archive;
 they identify the bytes. The soname is `libpulse.so.0` and does not

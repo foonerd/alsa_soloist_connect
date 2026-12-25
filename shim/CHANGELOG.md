@@ -5,7 +5,7 @@ All notable changes to the Pulse shim, `libpulse.so.0` for Spotify Soloist on AL
 ## Unreleased
 
 - No change to the library. The build writes `out/<arch>/` only and no longer installs into the Volumio plugin's tree.
-- From the next release, each release also carries the bare library per architecture, `libpulse-<arch>.so.0`, with its digest in `SHA256SUMS`.
+- Each release also carries the bare library per architecture, `libpulse-<arch>.so.0`. The three of 0.2.13, the same bytes as in its archives, were added to that release on 2026-12-25 with their digests in `SHA256SUMS-libpulse`; from the next release on the digests are in `SHA256SUMS`.
 
 ## [0.2.13] - 2026-11-05, pre-release
 
