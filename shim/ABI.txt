@@ -5,6 +5,9 @@ Soloist 1.3.7 (CDN x86_64 1.3.7.474; also 1.3.7.472) does not DT_NEEDED
 libpulse. It dlopens libpulse.so.0 and looks up these names. That list is
 the spec. libpulse-simple and libpulse-mainloop-glib are not used.
 
+Soloist 2.1.1 (CDN 2.1.1.16; x86_64, arm64 and arm32) looks up the same
+48 names, none added and none removed.
+
 pa_context_connect
 pa_context_disconnect
 pa_context_errno

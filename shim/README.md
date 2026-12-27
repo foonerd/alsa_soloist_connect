@@ -36,7 +36,10 @@ would, and nothing else runs.
 It is loaded into one process, Soloist, through `LD_PRELOAD` or
 `LD_LIBRARY_PATH`, from a directory of your choosing. It is never
 installed as the system `libpulse.so.0`: any real PulseAudio client on
-the machine keeps its own library, and the two never meet.
+the machine keeps its own library, and the two never meet. Set the
+variable for Soloist alone, on its command line or in its unit: an
+environment shared with other programs hands this library to every
+PulseAudio client started from it.
 
 The library is not a Pulse server, not apulse and not a general
 PulseAudio replacement. `libpulse-simple` and `libpulse-mainloop-glib` are
@@ -44,10 +47,17 @@ not built; Soloist does not use them. Runtime link is `libasound` and
 libc only. The licence is MIT. Soloist itself is not part of it; you
 fetch Soloist from Spotify as you do now.
 
-The list in `ABI.txt` was taken from Soloist 1.3.7. Soloist builds through
-1.3.10, including the ones running on piCorePlayer, moOde and Volumio,
-load it. A later Soloist that looks up a name not in the list fails at
-startup, and that name is the only reason the list ever grows.
+The list in `ABI.txt` was taken from Soloist 1.3.7 and is the same in
+2.1.1: the builds for x86_64, arm64 and arm32 look up those 48 names,
+none added and none removed. The builds the library has played under
+are listed in [Versions, archives and pinning](#versions-archives-and-pinning).
+A later Soloist that looks up a name not in the list fails at startup,
+and that name is the only reason the list ever grows.
+
+Soloist tries PipeWire first and turns to PulseAudio, and with it to
+this library, only when it cannot initialise PipeWire. On a system
+without PipeWire that is every time. Where PipeWire is within Soloist's
+reach, Soloist plays through it and this library is never asked.
 
 ## Quick start
 
@@ -102,11 +112,18 @@ plays, and an idle daemon shows the key in `ps` until then.
 
 ## Running it as a service
 
-Soloist takes the API key only as a command-line argument. Keep the key
-out of the unit file and out of the environment of the running process:
-put it in a root-readable environment file, and use a small wrapper that
-passes it as an argument and removes it from the environment before the
-exec. The library overwrites the argument two seconds after load.
+Soloist 1.4.0 and later can hold the API key itself: `soloist
+setup-api-key` saves it once in Soloist's data directory, and a saved
+key is used whenever `--api-key` is absent. Run that way the key is
+never on a command line and the library has nothing to remove; keep the
+data directory private.
+
+Where the key is passed with `--api-key`, as in the wrapper below, keep
+it out of the unit file and out of the environment of the running
+process: put it in a root-readable environment file, and use a small
+wrapper that passes it as an argument and removes it from the
+environment before the exec. The library overwrites the argument two
+seconds after load.
 
 `/etc/soloist/soloist.env` (mode 0600):
 
@@ -195,6 +212,13 @@ Two facts behind the table:
   software plugins, choosing a narrower format at this point can become
   the format the hardware opens, and the stream then runs at the wrong
   speed. `plug` picks the card's native format and converts.
+- `dmix` runs the card at one fixed rate, 48 kHz unless your ALSA
+  configuration sets another (`defaults.pcm.dmix.rate`). Through
+  `plug:dmix` every 44.1 kHz track is therefore resampled, by ALSA's
+  `speexrate` converter where that plugin is installed and by linear
+  interpolation where it is not. Set the rate of the `dmix` to 44100 if
+  most of what you play is Spotify, or use `plughw` and the hand-over
+  file to keep the stream at its own rate.
 
 If the card is in use by another program, the library waits and retries
 rather than failing; see [Sharing the card](#sharing-the-card-with-another-player).
@@ -454,6 +478,17 @@ The built library needs glibc 2.34 or later. Every system that runs the
 official Soloist binary natively already has a newer one, so this is
 never the constraint.
 
+Soloist builds the library has been checked against:
+
+| Soloist | Names it looks up | Played through the library on |
+|---|---|---|
+| 2.1.1 | the 48 of `ABI.txt`, on x86_64, arm64 and arm32 | Volumio 4, 32-bit ARM, `plug:volumio`, library 0.2.13 |
+| 1.4.0 | not compared; none was missing at startup | Volumio 4, 32-bit ARM, `plug:volumio`, library 0.2.13 |
+| 1.3.7 to 1.3.10 | the 48; the list was taken from 1.3.7 | Volumio, piCorePlayer and moOde |
+
+A Soloist build stops starting 90 days after it was built, so the older
+rows age out on their own.
+
 Releases are published as pre-releases and promoted once confirmed on a
 hardware PCM and on a software-plugin chain. The notes on each release
 page say which. Changes are in [CHANGELOG.md](CHANGELOG.md).
@@ -481,7 +516,9 @@ and compare with the archive you unpacked.
 | Too loud or too quiet against other sources | levels differ by design | `APULSE_OUTPUT_TRIM_DB` |
 | A track plays to the end and never advances; Soloist logs `Starting playback` every 5 s | a library older than 0.2.10 | update |
 | Audio stops mid-track, Soloist logs `tryStartPlayback failed` every 200 ms, the card reads `PREPARED` | a library older than 0.2.11 | update; if it recurs on 0.2.13, report with the `ring dry` and `underflow` lines |
-| `ps` shows the real API key | the library was not loaded at exec | use `LD_PRELOAD`, check the path; the diag's first line confirms the scrub |
+| `ps` shows the real API key | the library was not loaded at exec | use `LD_PRELOAD`, check the path; the diag's first line confirms the scrub. Or save the key with `soloist setup-api-key` and drop `--api-key` |
+| `LD_PRELOAD` or `LD_LIBRARY_PATH` is set and the library is never loaded | the dynamic loader ignores both for a set-user-ID or set-group-ID program and for one that gains file capabilities | start Soloist as its own user from the service manager, not through a set-ID wrapper, and give the binary no capabilities |
+| Soloist plays, the device is silent and the diagnostics never show `pcm open` | Soloist reached PipeWire and did not ask for PulseAudio | run Soloist where PipeWire is not within its reach; see [How it works](#how-it-works) |
 | `symbol lookup error` or `undefined symbol: pa_...` at startup | a Soloist newer than the ABI list | report the name; see [How it works](#how-it-works) |
 | Silence after another player used the card | the hand-over file is still present | remove it; the library reopens on Soloist's next play |
 
