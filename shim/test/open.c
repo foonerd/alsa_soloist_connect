@@ -1,8 +1,8 @@
 /*
  * The open of the device, against ALSA itself: no ALSA call is replaced.
  * The device is the test device of pcm_fixed.c, held at 48 kHz with a
- * period of 1024 frames, behind plug. Then the two cases in which the
- * device is not opened, and what the library writes about each.
+ * period of 1024 frames, behind plug. Then the cases in which the device
+ * is not opened, and what the library writes about each, and how often.
  *
  *   shim_open_test MODULE     MODULE is the built pcm_fixed module
  */
@@ -288,6 +288,50 @@ handed_over(pa_context *context)
     closes_done();
 }
 
+/*
+ * A name ALSA does not know, and a rate the opened device does not do:
+ * each is said once, however often the open is tried, and once more when
+ * the reason has been another in between.
+ */
+static void
+not_said_again(pa_context *context)
+{
+    static const char unknown[] =
+        "soloist-shim: pcm open plug:no_device_of_this_name failed: "
+        "No such file or directory";
+    static const char rate[] = "soloist-shim: pcm rate 44100 refused (near=48000)";
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 44100, 2};
+    pa_stream *stream = pa_stream_new(context, "not said again", &spec, NULL);
+    const char *said;
+
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:no_device_of_this_name", 1);
+    said_begin();
+    check("unknown name: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    try_again(stream, 5);
+    said = said_end();
+    check("unknown name: the device is not open", stream->pcm != NULL, 0);
+    check("unknown name: said once in six tries", lines_equal(said, unknown), 1);
+
+    /* The raw test device is held at 48 kHz; the stream is at 44.1 kHz. */
+    setenv("APULSE_PLAYBACK_DEVICE", "held48", 1);
+    said_begin();
+    try_again(stream, 6);
+    said = said_end();
+    check("refused rate: the device is not open", stream->pcm != NULL, 0);
+    check("refused rate: said once in six tries", lines_equal(said, rate), 1);
+
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:no_device_of_this_name", 1);
+    said_begin();
+    try_again(stream, 3);
+    said = said_end();
+    check("unknown name again: said once in three tries", lines_equal(said, unknown), 1);
+
+    check("not said again: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -320,6 +364,7 @@ int main(int argc, char **argv)
 
     refused(context);
     handed_over(context);
+    not_said_again(context);
 
     pa_context_unref(context);
     pa_threaded_mainloop_free(mainloop);

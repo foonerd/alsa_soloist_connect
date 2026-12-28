@@ -524,6 +524,29 @@ stream_yield_holds(pa_stream *s)
     return 1;
 }
 
+/*
+ * A failed open is said once. The open is tried again for as long as the
+ * stream wants to play, and it fails each time for the same reason: said
+ * at every try, the line fills the log of a player that is left on.
+ * It is said again when the reason is another, and when the device has
+ * been open in between. The reason is ALSA's error of the open, which is
+ * negative, or one of the numbers below for an opened device that refuses
+ * the stream.
+ */
+enum {
+    REFUSED_RATE_NEAR = 1, /* the device offers another rate */
+    REFUSED_PARAMS,        /* any other part of the stream */
+};
+
+static int
+open_fail_is_new(pa_stream *s, int reason)
+{
+    if (s->open_fail_said == reason)
+        return 0;
+    s->open_fail_said = reason;
+    return 1;
+}
+
 /* Playback nodes held by someone other than this process. Used only to
  * name a waiter or a single hard fail, not to decide whether to open:
  * plug:volumio's EBUSY is the truth. */
@@ -631,7 +654,8 @@ stream_open_pcm(pa_stream *s)
         return -1;
     }
     if (err < 0) {
-        shim_log("pcm open %s failed: %s\n", dev, snd_strerror(err));
+        if (open_fail_is_new(s, err))
+            shim_log("pcm open %s failed: %s\n", dev, snd_strerror(err));
         return -1;
     }
     stream_reset_acquire(s);
@@ -658,7 +682,9 @@ stream_open_pcm(pa_stream *s)
         if (snd_pcm_hw_params_set_rate_near(s->pcm, hw, &near, &dir) < 0)
             goto fail;
         if (near != s->ss.rate) {
-            shim_log("pcm rate %u refused (near=%u)\n", s->ss.rate, near);
+            if (open_fail_is_new(s, REFUSED_RATE_NEAR))
+                shim_log("pcm rate %u refused (near=%u)\n", s->ss.rate,
+                         near);
             why = NULL;
             goto fail;
         }
@@ -743,24 +769,17 @@ stream_open_pcm(pa_stream *s)
     if (s->ss.rate)
         s->configured_sink_usec =
             (pa_usec_t)((uint64_t)buffer * 1000000ULL / s->ss.rate);
-    s->open_fail_logged = 0;
+    s->open_fail_said = 0;
     shim_log("pcm open %s period=%lu buffer=%lu rate=%u client_fmt=%d alsa=%s\n",
              dev, (unsigned long)period, (unsigned long)buffer, rate,
              (int)s->ss.format, shim_alsa_format_name(s->alsa_fmt));
     return 0;
 
 fail:
-    /*
-     * Said once until the device has been opened: the open is tried again
-     * for as long as the stream wants to play, and the device refuses each
-     * time for the same reason.
-     */
-    if (why && !s->open_fail_logged) {
-        s->open_fail_logged = 1;
+    if (why && open_fail_is_new(s, REFUSED_PARAMS))
         shim_log("pcm open %s failed: %s (rate=%u channels=%u client_fmt=%d)\n",
                  dev, why, s->ss.rate, (unsigned)s->ss.channels,
                  (int)s->ss.format);
-    }
     if (hw)
         snd_pcm_hw_params_free(hw);
     s->alsa_fs = 0;

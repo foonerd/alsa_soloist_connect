@@ -370,9 +370,9 @@ Every line the library can print:
 | `pcm wait DEV holder=NAME` | the card is busy; retrying; `NAME` is the process holding it |
 | `pcm wait DEV: the hand-over file PATH is there` | Soloist wants to play and the hand-over file keeps the card closed; written once for each wait; the library looks for the file every 50 ms |
 | `pcm open DEV failed: Device or resource busy holder=NAME` | still busy after seven retries; retrying every 800 ms |
-| `pcm open DEV failed: ERR` | ALSA did not open the device string; `ERR` is its error |
+| `pcm open DEV failed: ERR` | ALSA did not open the device string; `ERR` is its error; written once for as long as the error is the same; the library keeps retrying |
 | `pcm open DEV failed: WHAT (rate=R channels=C client_fmt=F)` | the device was opened and refused what Soloist plays, which is in the brackets; `WHAT` is the part refused: `the sample format is refused`, `the rate is refused`, `the channels are refused`, `no period is accepted`, `no buffer is accepted`, `the parameters are refused`, `the device is not prepared`, or `out of memory`; written once until the device has been open again; the library keeps retrying |
-| `pcm rate R refused (near=N)` | the card does not do rate `R`; use `plughw` or `plug` |
+| `pcm rate R refused (near=N)` | the card does not do rate `R`; use `plughw` or `plug`; written once, as the line above |
 | `cork 1 pcm=1` / `cork 0 pcm=1` | pause / play; `pcm=1` means the card is open |
 | `flush ring pcm=1 drop_unsafe=0 avail=N` | a seek or a track change discarded the queued audio |
 | `write N -> M queued=Q paused=P pcm=C` | one of the first eight writes; `M < N` is a short write, normal when the ring is nearly full |
