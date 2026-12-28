@@ -23,9 +23,17 @@ void
 shim_wakeup(pa_mainloop *m)
 {
     char x = 1;
+    ssize_t n;
 
-    if (m && m->wakeup[1] >= 0)
-        (void)write(m->wakeup[1], &x, 1);
+    if (!m || m->wakeup[1] < 0)
+        return;
+    /*
+     * The pipe does not block. A byte written is a wake-up; a full pipe
+     * already holds one. Only an interrupted write is made again.
+     */
+    do
+        n = write(m->wakeup[1], &x, 1);
+    while (n < 0 && errno == EINTR);
 }
 
 static pa_io_event *

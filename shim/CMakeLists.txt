@@ -80,4 +80,13 @@ if(BUILD_TESTING)
     add_dependencies(shim_open_test shim_test_pcm_fixed)
     add_test(NAME open-held-device COMMAND shim_open_test $<TARGET_FILE:shim_test_pcm_fixed>)
     set_tests_properties(open-held-device PROPERTIES TIMEOUT 30)
+
+    # The tests compile the library's sources the way a distribution that
+    # fortifies by default compiles them (Ubuntu does), so a result that
+    # must be used and is not fails the build of the tests on every system.
+    if(NOT CMAKE_C_FLAGS MATCHES "-fsanitize=")
+        foreach(test_target shim_timing_test shim_open_test)
+            target_compile_options(${test_target} PRIVATE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2)
+        endforeach()
+    endif()
 endif()
