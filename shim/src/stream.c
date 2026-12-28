@@ -502,6 +502,26 @@ stream_reset_acquire(pa_stream *s)
     s->busy_waits = 0;
     s->busy_wait_logged = 0;
     s->busy_fail_logged = 0;
+    s->yield_wait_logged = 0;
+}
+
+/*
+ * The hand-over file keeps the device closed for as long as it is there.
+ * A stream that wants to play and is kept waiting says so, once for each
+ * wait: without the line a stream that stays silent for this reason looks
+ * the same in the log as one that was never started.
+ */
+static int
+stream_yield_holds(pa_stream *s)
+{
+    if (!shim_yield_requested())
+        return 0;
+    if (!s->yield_wait_logged) {
+        s->yield_wait_logged = 1;
+        shim_log("pcm wait %s: the hand-over file %s is there\n",
+                 shim_playback_device(), getenv("APULSE_YIELD_PATH"));
+    }
+    return 1;
 }
 
 /* Playback nodes held by someone other than this process. Used only to
@@ -580,10 +600,11 @@ stream_open_pcm(pa_stream *s)
     size_t fs = shim_frame_size(&s->ss);
     struct pollfd *fds;
     const char *dev = shim_playback_device();
+    const char *why = NULL;
 
     if (s->pcm)
         return 0;
-    if (shim_yield_requested())
+    if (stream_yield_holds(s))
         return -1;
     if (pcm_closes_in_flight)
         return -1;
@@ -618,6 +639,7 @@ stream_open_pcm(pa_stream *s)
     snd_pcm_hw_params_malloc(&hw);
     snd_pcm_hw_params_any(s->pcm, hw);
     snd_pcm_hw_params_set_access(s->pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED);
+    why = "the sample format is refused";
     if (set_app_format(s->pcm, hw, s->ss.format, &s->alsa_fmt) < 0)
         goto fail;
     s->alsa_fs = shim_alsa_frame_size(s->alsa_fmt, s->ss.channels);
@@ -626,6 +648,7 @@ stream_open_pcm(pa_stream *s)
     /* Application rate is the client's. The outer plug resamples to the slave.
      * set_rate_near on an ioplug can snap 44.1 to 48 or 88.2 and play fast.
      * If the exact rate is refused, fail: do not write 44.1 frames at 48 k. */
+    why = "the rate is refused";
     snd_pcm_hw_params_set_rate_resample(s->pcm, hw, 1);
     rate = s->ss.rate;
     if (snd_pcm_hw_params_set_rate(s->pcm, hw, rate, 0) < 0) {
@@ -636,14 +659,17 @@ stream_open_pcm(pa_stream *s)
             goto fail;
         if (near != s->ss.rate) {
             shim_log("pcm rate %u refused (near=%u)\n", s->ss.rate, near);
+            why = NULL;
             goto fail;
         }
         rate = near;
     }
+    why = "the channels are refused";
     if (snd_pcm_hw_params_set_channels(s->pcm, hw, s->ss.channels) < 0)
         goto fail;
     if (fs)
         want_p = s->attr.minreq / fs;
+    why = "no period is accepted";
     if (pick_period(s->pcm, hw, want_p, &period) < 0)
         goto fail;
     /*
@@ -660,6 +686,7 @@ stream_open_pcm(pa_stream *s)
     }
     if (fs)
         want_b = s->attr.tlength / fs;
+    why = "no buffer is accepted";
     if (pick_buffer(s->pcm, hw, period, want_b, &buffer) == 0) {
         if (snd_pcm_hw_params_set_buffer_size(s->pcm, hw, buffer) < 0)
             goto fail;
@@ -668,6 +695,7 @@ stream_open_pcm(pa_stream *s)
         if (snd_pcm_hw_params_set_buffer_size_near(s->pcm, hw, &buffer) < 0)
             goto fail;
     }
+    why = "the parameters are refused";
     if (snd_pcm_hw_params(s->pcm, hw) < 0)
         goto fail;
     snd_pcm_hw_params_get_period_size(hw, &period, &dir);
@@ -681,6 +709,7 @@ stream_open_pcm(pa_stream *s)
         s->io_buf_bytes = fs * 4;
     free(s->io_buf);
     s->io_buf = malloc(s->io_buf_bytes);
+    why = "out of memory";
     if (!s->io_buf)
         goto fail;
 
@@ -689,6 +718,7 @@ stream_open_pcm(pa_stream *s)
     snd_pcm_sw_params_set_avail_min(s->pcm, sw, period);
     snd_pcm_sw_params(s->pcm, sw);
     snd_pcm_sw_params_free(sw);
+    why = "the device is not prepared";
     if (snd_pcm_prepare(s->pcm) < 0)
         goto fail;
 
@@ -713,12 +743,24 @@ stream_open_pcm(pa_stream *s)
     if (s->ss.rate)
         s->configured_sink_usec =
             (pa_usec_t)((uint64_t)buffer * 1000000ULL / s->ss.rate);
+    s->open_fail_logged = 0;
     shim_log("pcm open %s period=%lu buffer=%lu rate=%u client_fmt=%d alsa=%s\n",
              dev, (unsigned long)period, (unsigned long)buffer, rate,
              (int)s->ss.format, shim_alsa_format_name(s->alsa_fmt));
     return 0;
 
 fail:
+    /*
+     * Said once until the device has been opened: the open is tried again
+     * for as long as the stream wants to play, and the device refuses each
+     * time for the same reason.
+     */
+    if (why && !s->open_fail_logged) {
+        s->open_fail_logged = 1;
+        shim_log("pcm open %s failed: %s (rate=%u channels=%u client_fmt=%d)\n",
+                 dev, why, s->ss.rate, (unsigned)s->ss.channels,
+                 (int)s->ss.format);
+    }
     if (hw)
         snd_pcm_hw_params_free(hw);
     s->alsa_fs = 0;
@@ -811,7 +853,7 @@ shim_stream_acquire(pa_stream *s)
         return -1;
     if (pcm_closes_in_flight)
         return -1;
-    if (shim_yield_requested())
+    if (stream_yield_holds(s))
         return -1;
     if (stream_open_pcm(s) < 0)
         return -1;
@@ -1096,7 +1138,7 @@ pa_stream_connect_playback(pa_stream *s, const char *dev,
         stream_set_state(s, PA_STREAM_READY);
         return 0;
     }
-    if (shim_yield_requested() || stream_open_pcm(s) < 0) {
+    if (stream_yield_holds(s) || stream_open_pcm(s) < 0) {
         stream_set_state(s, PA_STREAM_READY);
         shim_stream_schedule_acquire(s);
         return 0;

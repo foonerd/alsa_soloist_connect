@@ -1,12 +1,14 @@
 /*
  * The open of the device, against ALSA itself: no ALSA call is replaced.
  * The device is the test device of pcm_fixed.c, held at 48 kHz with a
- * period of 1024 frames, behind plug.
+ * period of 1024 frames, behind plug. Then the two cases in which the
+ * device is not opened, and what the library writes about each.
  *
  *   shim_open_test MODULE     MODULE is the built pcm_fixed module
  */
 #include "../src/stream.c"
 
+#include <fcntl.h>
 #include <inttypes.h>
 #include <sched.h>
 
@@ -84,6 +86,208 @@ play_at(pa_context *context, unsigned rate, snd_pcm_uframes_t *period,
         sched_yield();
 }
 
+/* What the library writes goes to a file from here to said_end(). */
+static FILE *said_file;
+static int said_stderr = -1;
+
+static void
+said_begin(void)
+{
+    fflush(stderr);
+    said_file = tmpfile();
+    said_stderr = dup(STDERR_FILENO);
+    if (!said_file || said_stderr < 0 || dup2(fileno(said_file), STDERR_FILENO) < 0)
+    {
+        printf("open: no file for what the library writes\n");
+        exit(2);
+    }
+}
+
+/* Gives what was written, and writes it on to where it would have gone. */
+static const char *
+said_end(void)
+{
+    static char text[16384];
+    size_t n;
+
+    fflush(stderr);
+    dup2(said_stderr, STDERR_FILENO);
+    close(said_stderr);
+    rewind(said_file);
+    n = fread(text, 1, sizeof(text) - 1, said_file);
+    text[n] = '\0';
+    fclose(said_file);
+    fputs(text, stderr);
+    return text;
+}
+
+/* The lines of the text that are this line, whole. */
+static int
+lines_equal(const char *text, const char *line)
+{
+    size_t len = strlen(line);
+    int n = 0;
+
+    while (*text)
+    {
+        const char *end = strchr(text, '\n');
+        size_t this = end ? (size_t)(end - text) : strlen(text);
+
+        if (this == len && !memcmp(text, line, len))
+            n++;
+        text += this + (end ? 1 : 0);
+    }
+    return n;
+}
+
+/* The lines of the text that hold the piece. */
+static int
+lines_with(const char *text, const char *piece)
+{
+    int n = 0;
+
+    while ((text = strstr(text, piece)) != NULL)
+    {
+        const char *end = strchr(text, '\n');
+
+        n++;
+        if (!end)
+            break;
+        text = end + 1;
+    }
+    return n;
+}
+
+static void
+closes_done(void)
+{
+    while (__sync_fetch_and_add(&pcm_closes_in_flight, 0))
+        sched_yield();
+}
+
+/* The open is tried again as the timer of the stream tries it. */
+static void
+try_again(pa_stream *stream, int times)
+{
+    int turn;
+
+    for (turn = 0; turn < times; turn++)
+    {
+        closes_done();
+        shim_stream_acquire(stream);
+    }
+    closes_done();
+}
+
+/*
+ * A device that refuses what the client plays is not opened, and the
+ * library says which part was refused: once, however often the open is
+ * tried, and again when the device has been open in between. The raw
+ * test device takes two channels only; the stream has one.
+ */
+static void
+refused(pa_context *context)
+{
+    char line[200];
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 1};
+    pa_stream *stream = pa_stream_new(context, "refused", &spec, NULL);
+    const char *said;
+
+    snprintf(line, sizeof(line),
+             "soloist-shim: pcm open held48 failed: the channels are refused "
+             "(rate=48000 channels=1 client_fmt=%d)", (int)PA_SAMPLE_S16LE);
+    setenv("APULSE_PLAYBACK_DEVICE", "held48", 1);
+    said_begin();
+    check("refused: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    try_again(stream, 5);
+    said = said_end();
+    check("refused: the device is not open", stream->pcm != NULL, 0);
+    check("refused: said once in six tries", lines_equal(said, line), 1);
+    check("refused: no other line says failed", lines_with(said, "failed"), 1);
+
+    /* Behind plug the same stream is taken. */
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
+    said_begin();
+    try_again(stream, 1);
+    said = said_end();
+    check("refused: behind plug the device is open", stream->pcm != NULL, 1);
+    check("refused: an open says nothing of failing", lines_with(said, "failed"), 0);
+
+    /* Closed, and refused once more: a new refusal, said once more. */
+    stream_release(stream, 0);
+    setenv("APULSE_PLAYBACK_DEVICE", "held48", 1);
+    said_begin();
+    try_again(stream, 3);
+    said = said_end();
+    check("refused again: the device is not open", stream->pcm != NULL, 0);
+    check("refused again: said once in three tries", lines_equal(said, line), 1);
+
+    check("refused: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
+}
+
+/*
+ * While the hand-over file is there the device is not opened, and the
+ * library says that the stream waits for it: once for each wait. With the
+ * file gone the device is opened.
+ */
+static void
+handed_over(pa_context *context)
+{
+    char path[] = "/tmp/shim-open-test-XXXXXX";
+    char line[200];
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
+    pa_stream *stream = pa_stream_new(context, "handed over", &spec, NULL);
+    const char *said;
+    int fd = mkstemp(path);
+
+    check("handed over: the file is made", fd >= 0, 1);
+    if (fd < 0)
+        return;
+    close(fd);
+    snprintf(line, sizeof(line),
+             "soloist-shim: pcm wait plug:held48: the hand-over file %s is there", path);
+    setenv("APULSE_YIELD_PATH", path, 1);
+
+    said_begin();
+    check("handed over: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    try_again(stream, 5);
+    said = said_end();
+    check("handed over: the device is not open", stream->pcm != NULL, 0);
+    check("handed over: said once in six tries", lines_equal(said, line), 1);
+    check("handed over: no other line says wait", lines_with(said, "pcm wait"), 1);
+
+    /* The file goes: the next try opens the device. */
+    check("handed over: the file is removed", unlink(path), 0);
+    said_begin();
+    try_again(stream, 1);
+    said = said_end();
+    check("handed over: with the file gone the device is open", stream->pcm != NULL, 1);
+    check("handed over: an open says nothing of waiting", lines_with(said, "pcm wait"), 0);
+
+    /* The file comes back while the device is open: handed over, and a
+     * new wait, said once more. */
+    fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    check("handed over again: the file is made", fd >= 0, 1);
+    if (fd >= 0)
+        close(fd);
+    said_begin();
+    shim_stream_maybe_yield(stream);
+    check("handed over again: the device is closed", stream->pcm != NULL, 0);
+    try_again(stream, 3);
+    said = said_end();
+    check("handed over again: the device is not open", stream->pcm != NULL, 0);
+    check("handed over again: said once in three tries", lines_equal(said, line), 1);
+
+    check("handed over: the file is removed at the end", unlink(path), 0);
+    unsetenv("APULSE_YIELD_PATH");
+    check("handed over: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -92,6 +296,8 @@ int main(int argc, char **argv)
 
     if (argc != 2)
         return 2;
+    /* The library writes its lines only with this set, and reads it once. */
+    setenv("APULSE_DIAG", "1", 1);
     setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
     unsetenv("APULSE_YIELD_PATH");
     check("the test device is added", add_device(argv[1]), 0);
@@ -111,6 +317,9 @@ int main(int argc, char **argv)
     play_at(context, 44100, &period, &buffer);
     check("44.1 kHz: the nearest period", period == 940 || period == 941, 1);
     check("44.1 kHz: a buffer the device offers", buffer >= 2 * 940 && buffer <= 8 * 941, 1);
+
+    refused(context);
+    handed_over(context);
 
     pa_context_unref(context);
     pa_threaded_mainloop_free(mainloop);

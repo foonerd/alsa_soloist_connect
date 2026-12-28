@@ -283,7 +283,8 @@ What happens, in order:
    over if that matters.
 2. While the file exists, every attempt by Soloist to play is deferred.
    The library checks for the file every 50 ms and does not touch the
-   card.
+   card. The diagnostic is `pcm wait DEV: the hand-over file PATH is
+   there`, once for each wait.
 3. Once the file is gone, the next write or resume from Soloist reopens
    the card. If the other player still holds it, the library retries
    with a back-off of 50, 100, 200, 400 and then 800 ms, for as long as
@@ -353,8 +354,10 @@ Every line the library can print:
 | `connect corked=C yield=Y tlength=T minreq=M rate=R` | Soloist opened its stream; `T` and `M` in bytes after any cap; `Y` is 1 when a hand-over file is present at that moment |
 | `pcm open DEV period=P buffer=B rate=R client_fmt=F alsa=FMT` | the card opened; `P` and `B` in frames; `FMT` the format written |
 | `pcm wait DEV holder=NAME` | the card is busy; retrying; `NAME` is the process holding it |
+| `pcm wait DEV: the hand-over file PATH is there` | Soloist wants to play and the hand-over file keeps the card closed; written once for each wait; the library looks for the file every 50 ms |
 | `pcm open DEV failed: Device or resource busy holder=NAME` | still busy after seven retries; retrying every 800 ms |
-| `pcm open DEV failed: ERR` | the device string, the format or the rate was refused |
+| `pcm open DEV failed: ERR` | ALSA did not open the device string; `ERR` is its error |
+| `pcm open DEV failed: WHAT (rate=R channels=C client_fmt=F)` | the device was opened and refused what Soloist plays, which is in the brackets; `WHAT` is the part refused: `the sample format is refused`, `the rate is refused`, `the channels are refused`, `no period is accepted`, `no buffer is accepted`, `the parameters are refused`, `the device is not prepared`, or `out of memory`; written once until the device has been open again; the library keeps retrying |
 | `pcm rate R refused (near=N)` | the card does not do rate `R`; use `plughw` or `plug` |
 | `cork 1 pcm=1` / `cork 0 pcm=1` | pause / play; `pcm=1` means the card is open |
 | `flush ring pcm=1 drop_unsafe=0 avail=N` | a seek or a track change discarded the queued audio |
@@ -509,7 +512,8 @@ and compare with the archive you unpacked.
 |---|---|---|
 | Spotify shows the device, playing shows no sound, diag says `pcm open ... failed: No such file or directory` | the device string names nothing | `aplay -L`; use the `plughw:CARD=...` form |
 | `pcm rate 44100 refused (near=48000)` | the card is fixed at another rate and there is no `plug` | `plughw:` instead of `hw:` |
-| `pcm open ... failed: Invalid argument` | the card refuses float, or the channel count | `plughw:` instead of `hw:` |
+| `pcm open ... failed: the sample format is refused` or `the channels are refused` | the card does not take float, or the channel count, and there is no `plug` | `plughw:` instead of `hw:` |
+| `pcm open ... failed: Invalid argument` | ALSA does not accept the device string, or a device behind it did not open | play to the same string with `aplay -D`; ALSA prints what it objects to |
 | `pcm wait ... holder=NAME` then `Device or resource busy` | another player holds the card | `dmix`, or the hand-over file around the other player |
 | Sound at the wrong speed, pitched | a chain in front of the card opened a different rate or format | give the library the `plughw` of the card, not a chain that renegotiates |
 | The Spotify slider does nothing | `APULSE_EXTERNAL_VOLUME=1` with nothing driving the mixer | unset it, or drive the mixer from Soloist's volume events |
@@ -520,7 +524,7 @@ and compare with the archive you unpacked.
 | `LD_PRELOAD` or `LD_LIBRARY_PATH` is set and the library is never loaded | the dynamic loader ignores both for a set-user-ID or set-group-ID program and for one that gains file capabilities | start Soloist as its own user from the service manager, not through a set-ID wrapper, and give the binary no capabilities |
 | Soloist plays, the device is silent and the diagnostics never show `pcm open` | Soloist reached PipeWire and did not ask for PulseAudio | run Soloist where PipeWire is not within its reach; see [How it works](#how-it-works) |
 | `symbol lookup error` or `undefined symbol: pa_...` at startup | a Soloist newer than the ABI list | report the name; see [How it works](#how-it-works) |
-| Silence after another player used the card | the hand-over file is still present | remove it; the library reopens on Soloist's next play |
+| Silence after another player used the card; diag says `pcm wait ... the hand-over file PATH is there` | the hand-over file is still present | remove it; the library opens the card within 50 ms if Soloist is playing, otherwise on its next play |
 
 ## Reporting a problem
 
