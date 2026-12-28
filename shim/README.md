@@ -197,12 +197,12 @@ it.
 |---|---|
 | `plughw:CARD=sndallodigione,DEV=0` | a card by name, the usual choice; `aplay -L` lists the names |
 | `plughw:1,0` | the same card by number; numbers can change across boots, names do not |
-| `plug:dmix:CARD=sndrpihifiberry` | the card shared with other ALSA players through `dmix`; the library's stream is mixed with theirs |
+| `plug:dmix:sndrpihifiberry` | the card shared with other ALSA players through `dmix`; the library's stream is mixed with theirs; the card's name or number comes straight after `dmix:`, see below |
 | `_audioout` | a named PCM from your own `asound.conf` chain (moOde's output chain), when that chain already converts |
 | `default` | whatever ALSA's default resolves to on the host; fine on a desktop, rarely what you want on a player |
 | `hw:CARD=X,DEV=0` | only if the card itself takes float at every Spotify rate; most do not, and the open then fails with `pcm open ... failed` |
 
-Two facts behind the table:
+Four facts behind the table:
 
 - Spotify material is 44.1 kHz, and some podcasts and some tracks are
   48 kHz. A card fixed at 48 kHz refuses 44.1 kHz without `plug`; the
@@ -219,6 +219,19 @@ Two facts behind the table:
   interpolation where it is not. Set the rate of the `dmix` to 44100 if
   most of what you play is Spotify, or use `plughw` and the hand-over
   file to keep the stream at its own rate.
+- A device named inside `plug:` cannot carry `NAME=value` arguments
+  as it stands. ALSA reads `plug:dmix:CARD=sndrpihifiberry` as an
+  argument of `plug` called `dmix:CARD` and refuses the string; the
+  diagnostic is `pcm open ... failed: No such file or directory`, and
+  `aplay -D` says `Unknown parameter dmix:CARD`. Give the card straight
+  after `dmix:`, as in the table, or put the inner device in quotes:
+  `plug:'dmix:CARD=sndrpihifiberry,DEV=1'`, which is how a device other
+  than the card's first is named. The quotes are part of the string and
+  have to reach the library. A shell removes them unless the whole value
+  is inside double quotes, as in
+  `APULSE_PLAYBACK_DEVICE="plug:'dmix:CARD=sndrpihifiberry,DEV=1'"`;
+  the `pcm open` line of the diagnostics shows the string as the library
+  received it.
 
 If the card is in use by another program, the library waits and retries
 rather than failing; see [Sharing the card](#sharing-the-card-with-another-player).
@@ -253,10 +266,11 @@ above 0 can clip loud material; the library does not limit.
 Two players cannot open one ALSA card at the same time. There are two
 ways to live with that.
 
-**Mix.** Point the library at `plug:dmix:CARD=...` and let every player
+**Mix.** Point the library at `plug:dmix:<card>` and let every player
 do the same. ALSA mixes, nobody waits, and the card is never handed
 over. This is the simplest answer when all players on the box can use
-`dmix`.
+`dmix`. [Choosing the device](#choosing-the-device) has the form of the
+name.
 
 **Hand the card over on request.** This is what `APULSE_YIELD_PATH` is
 for. It names a file. When that file exists, the library closes the
