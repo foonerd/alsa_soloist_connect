@@ -332,6 +332,65 @@ not_said_again(pa_context *context)
     setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
 }
 
+/* The time the stream's timer waits from now, to the nearest step. */
+static int
+wait_set(pa_stream *stream)
+{
+    static const int steps[] = {50, 100, 200, 400, 800};
+    struct timeval now;
+    long ms;
+    unsigned k, best = 0;
+
+    if (!stream->acquire_ev)
+        return -1;
+    gettimeofday(&now, NULL);
+    ms = (long)(stream->acquire_ev->when.tv_sec - now.tv_sec) * 1000 +
+         (long)(stream->acquire_ev->when.tv_usec - now.tv_usec) / 1000;
+    for (k = 1; k < sizeof(steps) / sizeof(steps[0]); k++)
+        if (labs(ms - steps[k]) < labs(ms - steps[best]))
+            best = k;
+    return steps[best];
+}
+
+/* The timer of the stream comes due: the open is tried as it tries it. */
+static void
+timer_due(pa_context *context, pa_stream *stream)
+{
+    closes_done();
+    acquire_retry(context->api, stream->acquire_ev, NULL, stream);
+}
+
+/*
+ * A device that is not opened is tried again after 50, 100, 200, 400 and
+ * then every 800 ms: when ALSA does not know the name, and the same when
+ * the device is opened and refuses the stream.
+ */
+static void
+waits_grow(pa_context *context, const char *device, const char *name)
+{
+    static const int expected[] = {50, 100, 200, 400, 800, 800, 800};
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 1};
+    pa_stream *stream = pa_stream_new(context, name, &spec, NULL);
+    char what[96];
+    unsigned k;
+
+    setenv("APULSE_PLAYBACK_DEVICE", device, 1);
+    said_begin();
+    check("waits: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    for (k = 0; k < sizeof(expected) / sizeof(expected[0]); k++)
+    {
+        snprintf(what, sizeof(what), "%s: the wait before try %u", name, k + 2);
+        check(what, wait_set(stream), expected[k]);
+        timer_due(context, stream);
+    }
+    said_end();
+    check("waits: the device is not open", stream->pcm != NULL, 0);
+    check("waits: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -365,6 +424,8 @@ int main(int argc, char **argv)
     refused(context);
     handed_over(context);
     not_said_again(context);
+    waits_grow(context, "plug:no_device_of_this_name", "unknown name");
+    waits_grow(context, "held48", "refusing device");
 
     pa_context_unref(context);
     pa_threaded_mainloop_free(mainloop);

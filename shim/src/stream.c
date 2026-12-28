@@ -658,7 +658,6 @@ stream_open_pcm(pa_stream *s)
             shim_log("pcm open %s failed: %s\n", dev, snd_strerror(err));
         return -1;
     }
-    stream_reset_acquire(s);
 
     snd_pcm_hw_params_malloc(&hw);
     snd_pcm_hw_params_any(s->pcm, hw);
@@ -769,6 +768,12 @@ stream_open_pcm(pa_stream *s)
     if (s->ss.rate)
         s->configured_sink_usec =
             (pa_usec_t)((uint64_t)buffer * 1000000ULL / s->ss.rate);
+    /*
+     * The wait is over here and not before: a device that ALSA opens and
+     * that then refuses the stream is still waited for, with the growing
+     * times between the tries.
+     */
+    stream_reset_acquire(s);
     s->open_fail_said = 0;
     shim_log("pcm open %s period=%lu buffer=%lu rate=%u client_fmt=%d alsa=%s\n",
              dev, (unsigned long)period, (unsigned long)buffer, rate,
