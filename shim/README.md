@@ -222,8 +222,8 @@ Four facts behind the table:
 - A device named inside `plug:` cannot carry `NAME=value` arguments
   as it stands. ALSA reads `plug:dmix:CARD=sndrpihifiberry` as an
   argument of `plug` called `dmix:CARD` and refuses the string; the
-  diagnostic is `pcm open ... failed: No such file or directory`, and
-  `aplay -D` says `Unknown parameter dmix:CARD`. Give the card straight
+  diagnostic is `pcm open ... failed: No such file or directory (ALSA:
+  Unknown parameter dmix:CARD)`. Give the card straight
   after `dmix:`, as in the table, or put the inner device in quotes:
   `plug:'dmix:CARD=sndrpihifiberry,DEV=1'`, which is how a device other
   than the card's first is named. The quotes are part of the string and
@@ -370,7 +370,7 @@ Every line the library can print:
 | `pcm wait DEV holder=NAME` | the card is busy; retrying; `NAME` is the process holding it |
 | `pcm wait DEV: the hand-over file PATH is there` | Soloist wants to play and the hand-over file keeps the card closed; written once for each wait; the library looks for the file every 50 ms |
 | `pcm open DEV failed: Device or resource busy holder=NAME` | still busy after seven retries; retrying every 800 ms |
-| `pcm open DEV failed: ERR` | ALSA did not open the device string; `ERR` is its error; written once for as long as the error is the same; the library keeps retrying |
+| `pcm open DEV failed: ERR (ALSA: TEXT)` | ALSA did not open the device string; `ERR` is its error and `TEXT` the first thing ALSA said about it, when it said anything; written once for as long as the error is the same; the library keeps retrying |
 | `pcm open DEV failed: WHAT (rate=R channels=C client_fmt=F)` | the device was opened and refused what Soloist plays, which is in the brackets; `WHAT` is the part refused: `the sample format is refused`, `the rate is refused`, `the channels are refused`, `no period is accepted`, `no buffer is accepted`, `the parameters are refused`, `the device is not prepared`, or `out of memory`; written once until the device has been open again; the library keeps retrying |
 | `pcm rate R refused (near=N)` | the card does not do rate `R`; use `plughw` or `plug`; written once, as the line above |
 | `cork 1 pcm=1` / `cork 0 pcm=1` | pause / play; `pcm=1` means the card is open |
@@ -527,7 +527,7 @@ and compare with the archive you unpacked.
 | Spotify shows the device, playing shows no sound, diag says `pcm open ... failed: No such file or directory` | the device string names nothing | `aplay -L`; use the `plughw:CARD=...` form |
 | `pcm rate 44100 refused (near=48000)` | the card is fixed at another rate and there is no `plug` | `plughw:` instead of `hw:` |
 | `pcm open ... failed: the sample format is refused` or `the channels are refused` | the card does not take float, or the channel count, and there is no `plug` | `plughw:` instead of `hw:` |
-| `pcm open ... failed: Invalid argument` | ALSA does not accept the device string, or a device behind it did not open | play to the same string with `aplay -D`; ALSA prints what it objects to |
+| `pcm open ... failed: Invalid argument (ALSA: ...)` | ALSA does not accept the device string, or a device behind it did not open | the text after `ALSA:` is what ALSA objects to; `aplay -D` with the same string prints all of it |
 | `pcm wait ... holder=NAME` then `Device or resource busy` | another player holds the card | `dmix`, or the hand-over file around the other player |
 | Sound at the wrong speed, pitched | a chain in front of the card opened a different rate or format | give the library the `plughw` of the card, not a chain that renegotiates |
 | The Spotify slider does nothing | `APULSE_EXTERNAL_VOLUME=1` with nothing driving the mixer | unset it, or drive the mixer from Soloist's volume events |

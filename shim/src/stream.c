@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <glob.h>
 #include <poll.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -484,15 +485,32 @@ stream_abandon_pcm(snd_pcm_t *pcm)
     pthread_attr_destroy(&attr);
 }
 
+/*
+ * What ALSA says while it opens the device. ALSA's own handler writes to
+ * stderr, at every try and whether or not the library's lines are asked
+ * for; this one keeps the first thing said in an open and writes nothing.
+ * The first is the cause ("Unknown parameter dmix:CARD"); what follows it
+ * says what came of it. It goes on the line about the failed open.
+ * The handler is one for the whole process, so what is kept is kept for
+ * each thread: a device being closed on another thread may speak too.
+ */
+static __thread char alsa_said[160];
+
 static void
-quiet_alsa(const char *file, int line, const char *fn, int err, const char *fmt,
-           ...)
+keep_alsa(const char *file, int line, const char *fn, int err, const char *fmt,
+          ...)
 {
+    va_list ap;
+
     (void)file;
     (void)line;
     (void)fn;
     (void)err;
-    (void)fmt;
+    if (alsa_said[0] || !fmt)
+        return;
+    va_start(ap, fmt);
+    vsnprintf(alsa_said, sizeof(alsa_said), fmt, ap);
+    va_end(ap);
 }
 
 static void
@@ -632,7 +650,8 @@ stream_open_pcm(pa_stream *s)
     if (pcm_closes_in_flight)
         return -1;
 
-    snd_lib_error_set_handler(quiet_alsa);
+    alsa_said[0] = '\0';
+    snd_lib_error_set_handler(keep_alsa);
     err = snd_pcm_open(&s->pcm, dev, SND_PCM_STREAM_PLAYBACK, 0);
     snd_lib_error_set_handler(NULL);
     if (err == -EBUSY) {
@@ -655,7 +674,9 @@ stream_open_pcm(pa_stream *s)
     }
     if (err < 0) {
         if (open_fail_is_new(s, err))
-            shim_log("pcm open %s failed: %s\n", dev, snd_strerror(err));
+            shim_log("pcm open %s failed: %s%s%s%s\n", dev, snd_strerror(err),
+                     alsa_said[0] ? " (ALSA: " : "", alsa_said,
+                     alsa_said[0] ? ")" : "");
         return -1;
     }
 

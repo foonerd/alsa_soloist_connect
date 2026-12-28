@@ -36,7 +36,8 @@ add_device(const char *module)
 
     err = snprintf(text, sizeof(text),
                    "pcm_type.shim_fixed { lib \"%s\" }\n"
-                   "pcm.held48 { type shim_fixed  rate 48000  period 1024  periods 8 }\n",
+                   "pcm.held48 { type shim_fixed  rate 48000  period 1024  periods 8 }\n"
+                   "pcm.broken48 { type shim_fixed  nonsense 1 }\n",
                    module);
     if (err < 0 || (size_t)err >= sizeof(text))
         return -ENAMETOOLONG;
@@ -136,6 +137,26 @@ lines_equal(const char *text, const char *line)
         if (this == len && !memcmp(text, line, len))
             n++;
         text += this + (end ? 1 : 0);
+    }
+    return n;
+}
+
+/* The lines of the text that begin with the piece. */
+static int
+lines_starting(const char *text, const char *piece)
+{
+    size_t len = strlen(piece);
+    int n = 0;
+
+    while (*text)
+    {
+        const char *end = strchr(text, '\n');
+
+        if (!strncmp(text, piece, len))
+            n++;
+        if (!end)
+            break;
+        text = end + 1;
     }
     return n;
 }
@@ -310,7 +331,7 @@ not_said_again(pa_context *context)
     try_again(stream, 5);
     said = said_end();
     check("unknown name: the device is not open", stream->pcm != NULL, 0);
-    check("unknown name: said once in six tries", lines_equal(said, unknown), 1);
+    check("unknown name: said once in six tries", lines_starting(said, unknown), 1);
 
     /* The raw test device is held at 48 kHz; the stream is at 44.1 kHz. */
     setenv("APULSE_PLAYBACK_DEVICE", "held48", 1);
@@ -324,9 +345,38 @@ not_said_again(pa_context *context)
     said_begin();
     try_again(stream, 3);
     said = said_end();
-    check("unknown name again: said once in three tries", lines_equal(said, unknown), 1);
+    check("unknown name again: said once in three tries", lines_starting(said, unknown), 1);
 
     check("not said again: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
+}
+
+/*
+ * What ALSA says about a device it does not open is on the library's
+ * line. The test device with a field it does not know says which field.
+ */
+static void
+alsa_explains(pa_context *context)
+{
+    static const char line[] =
+        "soloist-shim: pcm open broken48 failed: Invalid argument "
+        "(ALSA: shim_fixed: unknown or malformed field nonsense)";
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
+    pa_stream *stream = pa_stream_new(context, "alsa explains", &spec, NULL);
+    const char *said;
+
+    setenv("APULSE_PLAYBACK_DEVICE", "broken48", 1);
+    said_begin();
+    check("alsa explains: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    try_again(stream, 2);
+    said = said_end();
+    check("alsa explains: the device is not open", stream->pcm != NULL, 0);
+    check("alsa explains: the line holds what ALSA said, once in three tries", lines_equal(said, line), 1);
+    check("alsa explains: no other line says failed", lines_with(said, "failed"), 1);
+
+    check("alsa explains: disconnect", pa_stream_disconnect(stream), 0);
     pa_stream_unref(stream);
     closes_done();
     setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
@@ -424,6 +474,7 @@ int main(int argc, char **argv)
     refused(context);
     handed_over(context);
     not_said_again(context);
+    alsa_explains(context);
     waits_grow(context, "plug:no_device_of_this_name", "unknown name");
     waits_grow(context, "held48", "refusing device");
 
