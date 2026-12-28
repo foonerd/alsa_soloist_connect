@@ -646,14 +646,28 @@ stream_open_pcm(pa_stream *s)
         want_p = s->attr.minreq / fs;
     if (pick_period(s->pcm, hw, want_p, &period) < 0)
         goto fail;
-    if (snd_pcm_hw_params_set_period_size(s->pcm, hw, period, 0) < 0)
-        goto fail;
+    /*
+     * The period of a device need not be a whole number of frames at the
+     * client's rate: 1024 frames of a device held at 48 kHz are 940.8 at
+     * 44.1 kHz behind plug. There the exact figure is refused, and so is
+     * every whole number of periods as the buffer. The nearest the device
+     * offers is taken then.
+     */
+    if (snd_pcm_hw_params_set_period_size(s->pcm, hw, period, 0) < 0) {
+        dir = 0;
+        if (snd_pcm_hw_params_set_period_size_near(s->pcm, hw, &period, &dir) < 0)
+            goto fail;
+    }
     if (fs)
         want_b = s->attr.tlength / fs;
-    if (pick_buffer(s->pcm, hw, period, want_b, &buffer) < 0)
-        goto fail;
-    if (snd_pcm_hw_params_set_buffer_size(s->pcm, hw, buffer) < 0)
-        goto fail;
+    if (pick_buffer(s->pcm, hw, period, want_b, &buffer) == 0) {
+        if (snd_pcm_hw_params_set_buffer_size(s->pcm, hw, buffer) < 0)
+            goto fail;
+    } else {
+        buffer = want_b > 4 * period ? want_b : 4 * period;
+        if (snd_pcm_hw_params_set_buffer_size_near(s->pcm, hw, &buffer) < 0)
+            goto fail;
+    }
     if (snd_pcm_hw_params(s->pcm, hw) < 0)
         goto fail;
     snd_pcm_hw_params_get_period_size(hw, &period, &dir);

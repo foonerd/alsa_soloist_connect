@@ -60,4 +60,24 @@ if(BUILD_TESTING)
     add_test(NAME timing-dryspell COMMAND shim_timing_test dryspell)
     add_test(NAME timing-idle COMMAND shim_timing_test idle)
     set_tests_properties(timing-completion timing-lifecycle timing-precision timing-drain timing-dryspell timing-idle PROPERTIES TIMEOUT 30)
+
+    # The open of the device, against ALSA itself, on a test device that is
+    # held at one rate and one period (test/pcm_fixed.c).
+    add_library(shim_test_pcm_fixed MODULE test/pcm_fixed.c)
+    target_include_directories(shim_test_pcm_fixed PRIVATE ${ALSA_INCLUDE_DIRS})
+    target_link_libraries(shim_test_pcm_fixed PRIVATE ${ALSA_LIBRARIES})
+    target_compile_definitions(shim_test_pcm_fixed PRIVATE PIC)
+    set_target_properties(shim_test_pcm_fixed PROPERTIES C_VISIBILITY_PRESET default PREFIX "")
+    add_executable(shim_open_test
+        test/open.c
+        src/mainloop.c
+        src/support.c
+        src/context.c
+        src/ring.c
+    )
+    target_include_directories(shim_open_test PRIVATE include src ${ALSA_INCLUDE_DIRS})
+    target_link_libraries(shim_open_test PRIVATE ${ALSA_LIBRARIES} m pthread)
+    add_dependencies(shim_open_test shim_test_pcm_fixed)
+    add_test(NAME open-held-device COMMAND shim_open_test $<TARGET_FILE:shim_test_pcm_fixed>)
+    set_tests_properties(open-held-device PROPERTIES TIMEOUT 30)
 endif()
