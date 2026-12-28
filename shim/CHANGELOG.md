@@ -4,7 +4,8 @@ All notable changes to the Pulse shim, `libpulse.so.0` for Spotify Soloist on AL
 
 ## Unreleased
 
-- No change to the library. The build writes `out/<arch>/` only and no longer installs into the Volumio plugin's tree.
+- **A dry ring no longer turns the loop on `dmix`.** When the ring ran dry the library stopped polling the device for room to write and kept every other event the device had asked for. A playback PCM may poll its descriptor for input: `dmix` polls a timer and reports a tick as room to write. That descriptor stayed in the poll set and stayed ready, so the loop turned without a pause for as long as nothing was written. It was reported on `dmix` as sound that stops seven to eight seconds into each track. With output off no descriptor of the device is polled; polling starts again with the next write, pause or resume. A device that polls for output only is polled as before. New test `timing-idle`.
+- The build writes `out/<arch>/` only and no longer installs into the Volumio plugin's tree.
 - Each release also carries the bare library per architecture, `libpulse-<arch>.so.0`. The three of 0.2.13, the same bytes as in its archives, were added to that release on 2026-12-25 with their digests in `SHA256SUMS-libpulse`; from the next release on the digests are in `SHA256SUMS`.
 
 ## [0.2.13] - 2026-11-05, pre-release

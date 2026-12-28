@@ -179,7 +179,13 @@ shim_stream_set_output(pa_stream *s, int enable)
 
     if (!s || !s->ioe || s->out_enabled == enable)
         return;
-    ev = enable ? s->ioe_events : (s->ioe_events & ~PA_IO_EVENT_OUTPUT);
+    /*
+     * Off is every event off. A playback PCM may poll its descriptor for
+     * input (dmix polls a timer), and such a descriptor stays ready for as
+     * long as nothing is written: left in the poll set it turns the loop
+     * without a pause.
+     */
+    ev = enable ? s->ioe_events : PA_IO_EVENT_NULL;
     for (i = 0; i < s->nioe; i++)
         if (s->ioe[i])
             s->c->api->io_enable(s->ioe[i], ev);

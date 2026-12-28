@@ -2,12 +2,14 @@
 
 #include <inttypes.h>
 #include <sched.h>
+#include <time.h>
 
 static snd_pcm_sframes_t pcm_delay;
 static snd_pcm_sframes_t pcm_avail = 1024;
 static snd_pcm_state_t pcm_state = SND_PCM_STATE_RUNNING;
 static int delay_error;
 static unsigned delay_calls;
+static unsigned avail_calls;
 static unsigned prepare_calls;
 static unsigned drop_calls;
 static unsigned underflows;
@@ -27,7 +29,25 @@ snd_pcm_sframes_t
 __wrap_snd_pcm_avail(snd_pcm_t *pcm)
 {
     (void)pcm;
+    __sync_fetch_and_add(&avail_calls, 1);
     return pcm_avail;
+}
+
+/*
+ * A playback PCM may hand out a descriptor that polls for input: the
+ * descriptor of dmix is a timer, and a tick on it is reported to the caller
+ * as room to write.
+ */
+int __wrap_snd_pcm_poll_descriptors_revents(snd_pcm_t *pcm, struct pollfd *pfds,
+                                            unsigned int nfds,
+                                            unsigned short *revents)
+{
+    (void)pcm;
+    (void)nfds;
+    *revents = (unsigned short)pfds[0].revents;
+    if (*revents & POLLIN)
+        *revents = (unsigned short)((*revents & ~POLLIN) | POLLOUT);
+    return 0;
 }
 
 snd_pcm_state_t
@@ -627,6 +647,82 @@ dryspell_cases(pa_context *context)
     free_stream(stream);
 }
 
+/*
+ * Output off means that no descriptor of the device is polled, whichever
+ * event the device asked for. A descriptor left in the poll set stays ready
+ * for as long as the ring is dry, and the loop turns on it without a pause.
+ */
+static void
+idle_cases(pa_threaded_mainloop *mainloop, pa_context *context)
+{
+    static const int16_t samples[64];
+    const struct timespec window = {0, 100 * 1000 * 1000};
+    const struct timespec step = {0, 1000 * 1000};
+    pa_stream *stream = new_stream(context, PA_SAMPLE_S16LE, 44100, 2);
+    int tick[2];
+    unsigned calls, turn;
+
+    /* One tick that nothing takes: the descriptor stays readable. */
+    check("pipe", pipe(tick), 0);
+    check("tick", write(tick[1], "t", 1), 1);
+    stream->alsa_fmt = client_format(stream->ss.format);
+    stream->alsa_fs = shim_alsa_frame_size(stream->alsa_fmt, stream->ss.channels);
+    stream->io_buf_bytes = sizeof(samples);
+    stream->io_buf = calloc(1, sizeof(samples));
+    stream->period = 8;
+    pcm_avail = 8;
+    stream->ioe = calloc(1, sizeof(*stream->ioe));
+    stream->nioe = 1;
+    stream->ioe[0] = context->api->io_new(context->api, tick[0], PA_IO_EVENT_INPUT, io_cb, stream);
+    stream->ioe[0]->pcm = stream->pcm;
+    stream->ioe_events = PA_IO_EVENT_INPUT;
+    stream->out_enabled = 1;
+
+    shim_stream_set_output(stream, 0);
+    check("output off polls nothing", stream->ioe[0]->events, PA_IO_EVENT_NULL);
+    shim_stream_set_output(stream, 1);
+    check("output on polls what the device asked for", stream->ioe[0]->events, PA_IO_EVENT_INPUT);
+    shim_stream_set_output(stream, 0);
+
+    /* The loop, the ring dry: it does not wake for the device. */
+    calls = __sync_fetch_and_add(&avail_calls, 0);
+    check("loop starts", pa_threaded_mainloop_start(mainloop), 0);
+    nanosleep(&window, NULL);
+    check("dry ring, no wake for the device", __sync_fetch_and_add(&avail_calls, 0), calls);
+
+    /* A write turns output on; the loop writes the ring out and turns it off. */
+    pa_threaded_mainloop_lock(mainloop);
+    check("write", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    check("a write turns output on", stream->ioe[0]->events, PA_IO_EVENT_INPUT);
+    pa_threaded_mainloop_unlock(mainloop);
+    for (turn = 0; turn < 2000; turn++)
+    {
+        size_t left;
+
+        pa_threaded_mainloop_lock(mainloop);
+        left = ring_readable(stream->rb);
+        pa_threaded_mainloop_unlock(mainloop);
+        if (!left)
+            break;
+        nanosleep(&step, NULL);
+    }
+    pa_threaded_mainloop_lock(mainloop);
+    check("the loop wrote the ring out", ring_readable(stream->rb), 0);
+    check("dry again, output off again", stream->ioe[0]->events, PA_IO_EVENT_NULL);
+    pa_threaded_mainloop_unlock(mainloop);
+    calls = __sync_fetch_and_add(&avail_calls, 0);
+    nanosleep(&window, NULL);
+    check("dry again, no wake for the device", __sync_fetch_and_add(&avail_calls, 0), calls);
+
+    pa_threaded_mainloop_lock(mainloop);
+    stream_detach_io(stream);
+    pa_threaded_mainloop_unlock(mainloop);
+    pa_threaded_mainloop_stop(mainloop);
+    close(tick[0]);
+    close(tick[1]);
+    free_stream(stream);
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop = pa_threaded_mainloop_new();
@@ -643,6 +739,8 @@ int main(int argc, char **argv)
         drain_cases(context);
     else if (argc == 2 && strcmp(argv[1], "dryspell") == 0)
         dryspell_cases(context);
+    else if (argc == 2 && strcmp(argv[1], "idle") == 0)
+        idle_cases(mainloop, context);
     else
         return 2;
     pa_context_unref(context);
