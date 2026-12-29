@@ -1,8 +1,13 @@
 #include "../src/stream.c"
 
+#include "timer_note.h"
+
+#include <errno.h>
 #include <inttypes.h>
 #include <sched.h>
+#include <sys/time.h>
 #include <time.h>
+#include <unistd.h>
 
 static snd_pcm_sframes_t pcm_delay;
 static snd_pcm_sframes_t pcm_avail = 1024;
@@ -723,6 +728,266 @@ idle_cases(pa_threaded_mainloop *mainloop, pa_context *context)
     free_stream(stream);
 }
 
+/*
+ * The hand-over file as the tests of a dead device need it: there for a
+ * number of looks and gone after them. Below zero the file system answers.
+ * Every look the tests answer is counted.
+ */
+static int file_looks = -1;
+static unsigned file_looked;
+
+int __real_access(const char *path, int mode);
+
+int __wrap_access(const char *path, int mode)
+{
+    if (file_looks < 0)
+        return __real_access(path, mode);
+    file_looked++;
+    if (file_looks == 0)
+    {
+        errno = ENOENT;
+        return -1;
+    }
+    file_looks--;
+    return 0;
+}
+
+/* A call the library defers is kept here and made when the test says so. */
+static pa_defer_event_cb_t deferred_cb;
+static void *deferred_userdata;
+static unsigned char deferred_token;
+
+static pa_defer_event *
+keep_deferred(pa_mainloop_api *api, pa_defer_event_cb_t cb, void *userdata)
+{
+    (void)api;
+    deferred_cb = cb;
+    deferred_userdata = userdata;
+    return (pa_defer_event *)&deferred_token;
+}
+
+static void
+free_deferred(pa_defer_event *event)
+{
+    (void)event;
+}
+
+static void
+closes_done(void)
+{
+    while (__sync_fetch_and_add(&pcm_closes_in_flight, 0))
+        sched_yield();
+}
+
+/* The milliseconds the stream's timer was set ahead; -1 without a timer. */
+static int
+wait_set(pa_stream *stream)
+{
+    return timer_set_ms(stream->acquire_ev);
+}
+
+static const float dead_piece[4096];
+
+/*
+ * A stream that plays, with the buffer Soloist asks for. Half a piece is
+ * played; then the device takes no more and the client fills the buffer.
+ */
+static pa_stream *
+dead_device_stream(pa_context *context, const char *name)
+{
+    pa_sample_spec spec = {PA_SAMPLE_FLOAT32LE, 44100, 2};
+    pa_buffer_attr attr;
+    pa_stream *stream = pa_stream_new(context, name, &spec, NULL);
+    size_t room;
+
+    memset(&attr, 0xff, sizeof(attr));
+    attr.tlength = 176400;
+    attr.minreq = 7056;
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    check("dead device: connect", pa_stream_connect_playback(stream, NULL, &attr, PA_STREAM_START_CORKED, NULL, NULL), 0);
+    stream->pcm = (snd_pcm_t *)&pcm_token;
+    stream->alsa_fmt = client_format(stream->ss.format);
+    stream->alsa_fs = shim_alsa_frame_size(stream->alsa_fmt, stream->ss.channels);
+    stream->io_buf_bytes = sizeof(dead_piece);
+    stream->io_buf = calloc(1, sizeof(dead_piece));
+    stream->period = 1024;
+    stream->paused = 0;
+    stream->want_running = 1;
+    pcm_state = SND_PCM_STATE_RUNNING;
+    pcm_delay = 0;
+    delay_error = 0;
+
+    check("dead device: write", pa_stream_write(stream, dead_piece, sizeof(dead_piece), NULL, 0, PA_SEEK_RELATIVE), 0);
+    pcm_avail = 1024;
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    pcm_avail = 0;
+    while ((room = pa_stream_writable_size(stream)) > 0)
+    {
+        if (room > sizeof(dead_piece))
+            room = sizeof(dead_piece);
+        pa_stream_write(stream, dead_piece, room, NULL, 0, PA_SEEK_RELATIVE);
+    }
+    shim_stream_update_timing(stream);
+    check("dead device: half a piece was played", stream->timing.read_index, (int64_t)sizeof(dead_piece) / 2);
+    check("dead device: the buffer is full", ring_readable(stream->rb), attr.tlength);
+    return stream;
+}
+
+/*
+ * The device dies: the I/O path finds it dead and defers the reopen. The
+ * deferred call is kept, and run_reopen() makes it.
+ */
+static void
+device_dies(pa_context *context, pa_stream *stream)
+{
+    pa_mainloop_api *api = context->api;
+    pa_defer_event *(*defer_new)(pa_mainloop_api *, pa_defer_event_cb_t, void *) = api->defer_new;
+    int refs = stream->ref;
+
+    deferred_cb = NULL;
+    api->defer_new = keep_deferred;
+    pcm_avail = -EIO;
+    io_cb(api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    api->defer_new = defer_new;
+    pcm_avail = 0;
+    check("dead device: the reopen is deferred", deferred_cb != NULL, 1);
+    check("dead device: the deferred call holds the stream", stream->ref, refs + 1);
+    check("dead device: the dead device is still the stream's", stream->pcm != NULL, 1);
+}
+
+static void
+run_reopen(pa_context *context, pa_stream *stream)
+{
+    pa_mainloop_api *api = context->api;
+    void (*defer_free)(pa_defer_event *) = api->defer_free;
+    pa_defer_event_cb_t cb = deferred_cb;
+    int refs = stream->ref;
+
+    deferred_cb = NULL;
+    api->defer_free = free_deferred;
+    if (cb)
+        cb(api, (pa_defer_event *)&deferred_token, deferred_userdata);
+    api->defer_free = defer_free;
+    closes_done();
+    check("dead device: the deferred call lets the stream go", stream->ref, refs - 1);
+}
+
+static void
+dead_device_end(pa_stream *stream)
+{
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    check("dead device: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+}
+
+/*
+ * A device that dies under a stream is closed, and the stream gets one
+ * again. Without a hand-over the stream's own timer opens it, and what the
+ * library held is kept for it. In the moment of a hand-over the dead device
+ * is given up as every device is: what the library held is dropped, the
+ * position is held where the sound stopped, and there is room again, so
+ * that the client's next write sets the timer that opens the card once the
+ * file is gone. The way in is the library's own: the I/O path finds the
+ * device dead and defers the reopen.
+ */
+static void
+dead_device_cases(pa_context *context)
+{
+    const int64_t one = (int64_t)sizeof(dead_piece);
+    const int64_t played = one / 2;
+    pa_stream *stream;
+
+    /* No hand-over: closed, with a timer that opens it; all is kept. */
+    stream = dead_device_stream(context, "dead device, no hand-over");
+    device_dies(context, stream);
+    run_reopen(context, stream);
+    check("no hand-over: the device is closed", stream->pcm != NULL, 0);
+    check("no hand-over: the stream waits for its reopen", stream->reopen_wait, 1);
+    check("no hand-over: the timer that opens it is set", wait_set(stream), 50);
+    check("no hand-over: what the library held is kept", ring_readable(stream->rb), 176400);
+    shim_stream_update_timing(stream);
+    check("no hand-over: the position stands", stream->timing.read_index, played);
+    check("no hand-over: the write position stands", stream->timing.write_index, played + 176400);
+    dead_device_end(stream);
+
+    /* The file is there when the dead device is taken away. */
+    stream = dead_device_stream(context, "dead device, handed over");
+    device_dies(context, stream);
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    run_reopen(context, stream);
+    check("handed over: the device is closed", stream->pcm != NULL, 0);
+    check("handed over: it is not a reopen that is waited for", stream->reopen_wait, 0);
+    check("handed over: what the library held is dropped", ring_readable(stream->rb), 0);
+    shim_stream_update_timing(stream);
+    check("handed over: the position is where the sound stopped", stream->timing.read_index, played);
+    check("handed over: the write position is brought back to it", stream->timing.write_index, played);
+    check("handed over: the clock itself stands there", stream_played_bytes(stream), played);
+    check("handed over: there is room for the client again", pa_stream_writable_size(stream) > 0, 1);
+    check("handed over: no timer before the client writes", stream->acquire_ev != NULL, 0);
+    /* The client writes when there is room, and only then. */
+    if (pa_stream_writable_size(stream) > 0)
+        pa_stream_write(stream, dead_piece, sizeof(dead_piece), NULL, 0, PA_SEEK_RELATIVE);
+    check("handed over: the client's write sets the timer, 50 ms", wait_set(stream), 50);
+    /* The timer comes due while the file is there. */
+    if (stream->acquire_ev)
+        acquire_retry(context->api, stream->acquire_ev, NULL, stream);
+    check("handed over: while the file is there the device stays closed", stream->pcm != NULL, 0);
+    check("handed over: and the timer is set again, 50 ms", wait_set(stream), 50);
+    check("handed over: what the client wrote is kept", ring_readable(stream->rb), (size_t)one);
+    dead_device_end(stream);
+
+    /* The file is there at the one look and gone straight after it: the
+     * stream is handed over whole, and not left between the two. */
+    stream = dead_device_stream(context, "dead device, the file goes");
+    device_dies(context, stream);
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    file_looks = 1;
+    file_looked = 0;
+    run_reopen(context, stream);
+    check("the file goes: it was looked at once", file_looked, 1);
+    check("the file goes: the dead device is not left with the stream", stream->pcm != NULL, 0);
+    check("the file goes: what the library held is dropped", ring_readable(stream->rb), 0);
+    check("the file goes: there is room for the client", pa_stream_writable_size(stream) > 0, 1);
+    check("the file goes: it is not a reopen that is waited for", stream->reopen_wait, 0);
+    file_looks = -1;
+    dead_device_end(stream);
+
+    /* A paused stream: given up the same way, and nothing opens the card
+     * until the client tells the stream to play. */
+    stream = dead_device_stream(context, "dead device, paused");
+    run_operation(stream, cork_run, 1);
+    check("paused: the device is kept", stream->pcm != NULL, 1);
+    device_dies(context, stream);
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    run_reopen(context, stream);
+    check("paused, handed over: the device is closed", stream->pcm != NULL, 0);
+    check("paused, handed over: what the library held is dropped", ring_readable(stream->rb), 0);
+    shim_stream_update_timing(stream);
+    check("paused, handed over: the position is where the sound stopped", stream->timing.read_index, played);
+    check("paused, handed over: no timer", stream->acquire_ev != NULL, 0);
+    run_operation(stream, cork_run, 0);
+    check("paused, told to play: the device stays closed", stream->pcm != NULL, 0);
+    check("paused, told to play: the timer is set, 50 ms", wait_set(stream), 50);
+    dead_device_end(stream);
+
+    /* The card was handed over before the deferred call came: it finds no
+     * device, and leaves the stream as the hand-over left it. */
+    stream = dead_device_stream(context, "dead device, handed over first");
+    device_dies(context, stream);
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    shim_stream_update_timing(stream);
+    closes_done();
+    check("handed over first: the device is closed", stream->pcm != NULL, 0);
+    check("handed over first: write", pa_stream_write(stream, dead_piece, sizeof(dead_piece), NULL, 0, PA_SEEK_RELATIVE), 0);
+    check("handed over first: the write sets the timer", wait_set(stream), 50);
+    run_reopen(context, stream);
+    check("handed over first: the timer is left", wait_set(stream), 50);
+    check("handed over first: what the client wrote is left", ring_readable(stream->rb), (size_t)one);
+    check("handed over first: it is not a reopen that is waited for", stream->reopen_wait, 0);
+    dead_device_end(stream);
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop = pa_threaded_mainloop_new();
@@ -741,6 +1006,8 @@ int main(int argc, char **argv)
         dryspell_cases(context);
     else if (argc == 2 && strcmp(argv[1], "idle") == 0)
         idle_cases(mainloop, context);
+    else if (argc == 2 && strcmp(argv[1], "dead-device") == 0)
+        dead_device_cases(context);
     else
         return 2;
     pa_context_unref(context);

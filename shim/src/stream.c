@@ -958,17 +958,51 @@ shim_stream_schedule_acquire(pa_stream *s)
     s->acquire_ev = shim_after_ms(s->c->api, ms, acquire_retry, s);
 }
 
+/*
+ * The card is given up: the device is closed, what the library held is
+ * dropped, and the position is held where it stood.
+ */
+static void
+stream_hand_over(pa_stream *s)
+{
+    if (s->acquire_ev && s->c->api->time_free) {
+        s->c->api->time_free(s->acquire_ev);
+        s->acquire_ev = NULL;
+    }
+    stream_reset_acquire(s);
+    stream_clock_freeze(s);
+    stream_release(s, 1);
+}
+
+/*
+ * The device is dead: it is closed, and the stream's timer opens it again.
+ *
+ * When the hand-over file is there the dead device is given up as every
+ * device is at a hand-over: what the library held is dropped and the
+ * position is held. The stream is then a stream whose card was taken, and
+ * it gets the card back as every such stream does: at the client's next
+ * write, for which there is room again, or when the client next tells it
+ * to play. Kept apart from that, with its buffer full, it had no timer and
+ * no room for the write that sets one, and stayed closed after the file
+ * was gone.
+ *
+ * The file is looked at once. Whatever it does after that look, the stream
+ * is left in one of the two states and never between them.
+ */
 static void
 stream_reopen_pcm(pa_stream *s)
 {
+    if (shim_yield_requested()) {
+        if (s->pcm)
+            stream_hand_over(s);
+        return;
+    }
     stream_detach_io(s);
     if (s->pcm) {
         stream_abandon_pcm(s->pcm);
         s->pcm = NULL;
     }
     shim_stream_set_output(s, 0);
-    if (shim_yield_requested())
-        return;
     s->reopen_wait = 1;
     stream_reset_acquire(s);
     shim_log("pcm dead, reopen scheduled\n");
@@ -1004,13 +1038,7 @@ shim_stream_maybe_yield(pa_stream *s)
 {
     if (!s || !s->pcm || !shim_yield_requested())
         return;
-    if (s->acquire_ev && s->c->api->time_free) {
-        s->c->api->time_free(s->acquire_ev);
-        s->acquire_ev = NULL;
-    }
-    stream_reset_acquire(s);
-    stream_clock_freeze(s);
-    stream_release(s, 1);
+    stream_hand_over(s);
 }
 
 static void

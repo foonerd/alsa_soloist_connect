@@ -430,6 +430,105 @@ waits_grow(pa_context *context, const char *device, const char *name)
     setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
 }
 
+/*
+ * The card is handed over in the moment the device is found dead, with
+ * ALSA itself; the function is the one the I/O path defers for a dead
+ * device. The device is given up as at every hand-over, and the library
+ * says so in the words of a hand-over. The client writes when the library
+ * tells it there is room, as Soloist does: while the file is there, and
+ * the stream's timer opens the device once the file is gone; or only after
+ * the file has gone, and the write itself opens it.
+ */
+static void
+dead_device_handed_over(pa_context *context, int writes_late)
+{
+    static const int16_t samples[2 * 8192];
+    char path[] = "/tmp/shim-open-test-XXXXXX";
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
+    pa_stream *stream = pa_stream_new(context, "dead device, handed over", &spec, NULL);
+    const char *said;
+    unsigned turn;
+    size_t room;
+    int fd = mkstemp(path);
+
+    check("dead: the file is made", fd >= 0, 1);
+    if (fd < 0)
+        return;
+    close(fd);
+    check("dead: the file is not there at the start", unlink(path), 0);
+    setenv("APULSE_YIELD_PATH", path, 1);
+
+    check("dead: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    check("dead: the device is open", stream->pcm != NULL, 1);
+    check("dead: write", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    for (turn = 0; turn < 10000 && ring_readable(stream->rb); turn++)
+        io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("dead: the device plays", snd_pcm_state(stream->pcm), SND_PCM_STATE_RUNNING);
+
+    /* The device takes no more, and the client fills the buffer. */
+    while ((room = pa_stream_writable_size(stream)) > 0)
+    {
+        if (room > sizeof(samples))
+            room = sizeof(samples);
+        pa_stream_write(stream, samples, room, NULL, 0, PA_SEEK_RELATIVE);
+    }
+    check("dead: the buffer is full", pa_stream_writable_size(stream), 0);
+
+    /* The file appears, and the device is found dead in the same turn. */
+    fd = open(path, O_WRONLY | O_CREAT, 0600);
+    check("dead: the file is made again", fd >= 0, 1);
+    if (fd >= 0)
+        close(fd);
+    said_begin();
+    stream_reopen_pcm(stream);
+    closes_done();
+    said = said_end();
+    check("dead: the device is closed", stream->pcm != NULL, 0);
+    check("dead: said as a hand-over", lines_equal(said, "soloist-shim: pcm close handed off keep=1"), 1);
+    check("dead: no reopen is said", lines_with(said, "pcm dead"), 0);
+    check("dead: there is room for the client", pa_stream_writable_size(stream) > 0, 1);
+    check("dead: no timer before the client writes", stream->acquire_ev != NULL, 0);
+
+    said_begin();
+    if (!writes_late)
+    {
+        /* The client goes on as before: it writes when there is room. */
+        if (pa_stream_writable_size(stream) >= sizeof(samples))
+            pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE);
+        check("dead: the client's write sets the timer, 50 ms", wait_set(stream), 50);
+        if (stream->acquire_ev)
+            timer_due(context, stream);
+        check("dead: while the file is there the device stays closed", stream->pcm != NULL, 0);
+        check("dead: and the timer is set again, 50 ms", wait_set(stream), 50);
+        /* The file goes. The stream's timer opens the device. */
+        check("dead: the file is removed", unlink(path), 0);
+        if (stream->acquire_ev)
+            timer_due(context, stream);
+    }
+    else
+    {
+        /* The file goes before the client has written: its write opens
+         * the device. */
+        check("dead: the file is removed", unlink(path), 0);
+        check("dead: nothing opens the device before the client writes", stream->pcm != NULL, 0);
+        if (pa_stream_writable_size(stream) >= sizeof(samples))
+            pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE);
+    }
+    check("dead: with the file gone the device is open again", stream->pcm != NULL, 1);
+    for (turn = 0; turn < 10000 && stream->pcm && ring_readable(stream->rb); turn++)
+        io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("dead: the device took what the client wrote", ring_readable(stream->rb), 0);
+    check("dead: the device plays again", stream->pcm && snd_pcm_state(stream->pcm) == SND_PCM_STATE_RUNNING, 1);
+    said = said_end();
+    check("dead: one open is said", lines_with(said, "pcm open plug:held48 period="), 1);
+    check("dead: nothing failed", lines_with(said, "failed"), 0);
+
+    unsetenv("APULSE_YIELD_PATH");
+    check("dead: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -466,6 +565,8 @@ int main(int argc, char **argv)
     alsa_explains(context);
     waits_grow(context, "plug:no_device_of_this_name", "unknown name");
     waits_grow(context, "held48", "refusing device");
+    dead_device_handed_over(context, 0);
+    dead_device_handed_over(context, 1);
 
     pa_context_unref(context);
     pa_threaded_mainloop_free(mainloop);

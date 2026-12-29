@@ -294,7 +294,8 @@ What happens, in order:
    diagnostic is `pcm close handed off keep=1`. Audio already queued
    inside the library at that moment is dropped; the position Soloist
    sees is held where playback stopped. Pause Spotify before you hand
-   over if that matters.
+   over if that matters. A card that fails in that same moment is given
+   up in the same way.
 2. While the file exists, every attempt by Soloist to play is deferred.
    The library checks for the file every 50 ms and does not touch the
    card. The diagnostic is `pcm wait DEV: the hand-over file PATH is
@@ -380,7 +381,7 @@ Every line the library can print:
 | `underflow after N ms, pcm STATE delay=D` | the dry spell was real; Soloist has been told, once, `N` ms after the ring ran dry |
 | `poll error, pcm XRUN` | the card underran; recovered with one prepare, position held |
 | `avail ERR` / `writei ERR, avail=N` | an ALSA error on the I/O path; recovered with one prepare |
-| `pcm prepare failed` / `pcm dead, reopen scheduled` | the handle is dead; closed and reopened away from the I/O thread |
+| `pcm prepare failed` / `pcm dead, reopen scheduled` | the handle is dead; closed and reopened away from the I/O thread. If the hand-over file is there at that moment, `pcm close handed off keep=1` stands in the place of `pcm dead, reopen scheduled`: the dead handle is given up as at any hand-over, see [Sharing the card](#sharing-the-card-with-another-player) |
 | `pcm close handed off keep=1` | the card was released on request, position held; `keep=0` on disconnect |
 | `stream disconnect` | Soloist closed the stream |
 | `pa_NAME` | a Pulse call Soloist made; the frequent ones log eight times, then `(further calls not logged)` |
