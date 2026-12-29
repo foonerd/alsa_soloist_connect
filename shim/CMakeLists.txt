@@ -81,6 +81,10 @@ if(BUILD_TESTING)
     add_test(NAME open-held-device COMMAND shim_open_test $<TARGET_FILE:shim_test_pcm_fixed>)
     set_tests_properties(open-held-device PROPERTIES TIMEOUT 30)
 
+    # The tests read what each timer of the library was set for
+    # (test/timer_note.h).
+    set_property(TARGET shim_open_test APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--wrap=shim_after_ms")
+
     # The tests compile the library's sources the way a distribution that
     # fortifies by default compiles them (Ubuntu does), so a result that
     # must be used and is not fails the build of the tests on every system.

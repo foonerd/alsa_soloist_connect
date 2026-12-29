@@ -8,6 +8,8 @@
  */
 #include "../src/stream.c"
 
+#include "timer_note.h"
+
 #include <fcntl.h>
 #include <inttypes.h>
 #include <sched.h>
@@ -382,24 +384,11 @@ alsa_explains(pa_context *context)
     setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
 }
 
-/* The time the stream's timer waits from now, to the nearest step. */
+/* The milliseconds the stream's timer was set ahead; -1 without a timer. */
 static int
 wait_set(pa_stream *stream)
 {
-    static const int steps[] = {50, 100, 200, 400, 800};
-    struct timeval now;
-    long ms;
-    unsigned k, best = 0;
-
-    if (!stream->acquire_ev)
-        return -1;
-    gettimeofday(&now, NULL);
-    ms = (long)(stream->acquire_ev->when.tv_sec - now.tv_sec) * 1000 +
-         (long)(stream->acquire_ev->when.tv_usec - now.tv_usec) / 1000;
-    for (k = 1; k < sizeof(steps) / sizeof(steps[0]); k++)
-        if (labs(ms - steps[k]) < labs(ms - steps[best]))
-            best = k;
-    return steps[best];
+    return timer_set_ms(stream->acquire_ev);
 }
 
 /* The timer of the stream comes due: the open is tried as it tries it. */
