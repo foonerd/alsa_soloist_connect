@@ -286,8 +286,15 @@ io_cb(pa_mainloop_api *a, pa_io_event *e, int fd, pa_io_event_flags_t events,
         return;
 
     if (paused) {
-        if (snd_pcm_state(s->pcm) != SND_PCM_STATE_RUNNING)
+        /*
+         * A paused stream keeps a running device fed with silence. A device
+         * that has stopped is given nothing, and it is ready for as long as
+         * it is polled: it is left alone until the stream is told to play.
+         */
+        if (snd_pcm_state(s->pcm) != SND_PCM_STATE_RUNNING) {
+            shim_stream_set_output(s, 0);
             return;
+        }
         memset(s->io_buf, 0, (size_t)avail * s->alsa_fs);
         wr = snd_pcm_writei(s->pcm, s->io_buf, (snd_pcm_uframes_t)avail);
         if (wr < 0 && wr != -EAGAIN && stream_prepare(s) < 0)
@@ -1058,8 +1065,8 @@ shim_stream_maybe_yield(pa_stream *s)
  * While the library holds the card it looks for the hand-over file every
  * 50 ms on its own. The device wakes the loop only while there is something
  * to give it, and the client calls when it has a reason to: with the ring
- * dry neither comes, and the file would wait for the client's next call
- * with the card still held.
+ * dry, or paused on a device that has stopped, neither comes, and the file
+ * would wait for the client's next call with the card still held.
  */
 static void
 yield_watch(pa_mainloop_api *a, pa_time_event *e, const struct timeval *tv,

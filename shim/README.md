@@ -451,9 +451,10 @@ rely on is the same for both.
 - `pa_stream_write` accepts a short prefix when the ring cannot take the
   whole buffer. Soloist writes 32 KiB and will not uncork if the call
   fails.
-- Cork keeps the PCM and feeds silence while it runs. Flush drops the
-  ring and keeps the handle. The PCM is closed only on hand-over or
-  disconnect, never from the I/O callback.
+- Cork keeps the PCM and feeds silence while it runs. A device that has
+  stopped is not started with silence and not polled; it waits for
+  Soloist to play. Flush drops the ring and keeps the handle. The PCM is
+  closed only on hand-over or disconnect, never from the I/O callback.
 - While running, one wakeup writes at most two periods.
 - A cork, a flush, a timing update and the calls on the context run on
   the loop's next turn, and each holds its stream or context until then:

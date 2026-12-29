@@ -21,6 +21,9 @@ static unsigned underflows;
 static unsigned checks;
 static unsigned failures;
 static unsigned char pcm_token;
+static unsigned writei_frames;
+static unsigned writei_sound;
+static size_t writei_frame_size;
 
 int __wrap_snd_pcm_delay(snd_pcm_t *pcm, snd_pcm_sframes_t *delay)
 {
@@ -76,8 +79,18 @@ snd_pcm_sframes_t
 __wrap_snd_pcm_writei(snd_pcm_t *pcm, const void *buffer,
                       snd_pcm_uframes_t frames)
 {
+    const unsigned char *bytes = buffer;
+    size_t k;
+
     (void)pcm;
-    (void)buffer;
+    /* What the device is given: how much, and whether any of it is sound. */
+    __sync_fetch_and_add(&writei_frames, (unsigned)frames);
+    for (k = 0; k < (size_t)frames * writei_frame_size; k++)
+        if (bytes[k])
+        {
+            __sync_fetch_and_add(&writei_sound, 1);
+            break;
+        }
     return (snd_pcm_sframes_t)frames;
 }
 
@@ -1217,6 +1230,83 @@ pending_cases(pa_context *context)
     pa_operation_unref(operation);
 }
 
+/*
+ * A paused stream feeds silence to a device that runs, and that is all it
+ * gives it. A device that has stopped (it ran dry and was prepared, it
+ * underran during the pause, or the pause came before the first sound) is
+ * given nothing, and its descriptor is ready for as long as it is polled:
+ * the loop must not turn on it for the length of the pause. The stream is
+ * polled again when it is told to play.
+ */
+static void
+paused_idle_cases(pa_threaded_mainloop *mainloop, pa_context *context)
+{
+    static const int16_t samples[64];
+    const struct timespec window = {0, 100 * 1000 * 1000};
+    pa_stream *stream = new_stream(context, PA_SAMPLE_S16LE, 44100, 2);
+    int tick[2];
+    unsigned calls, turns, frames, sound;
+
+    check("paused: pipe", pipe(tick), 0);
+    check("paused: tick", write(tick[1], "t", 1), 1);
+    stream->alsa_fmt = client_format(stream->ss.format);
+    stream->alsa_fs = shim_alsa_frame_size(stream->alsa_fmt, stream->ss.channels);
+    stream->io_buf_bytes = sizeof(samples);
+    stream->io_buf = calloc(1, sizeof(samples));
+    stream->period = 8;
+    pcm_avail = 8;
+    stream->ioe = calloc(1, sizeof(*stream->ioe));
+    stream->nioe = 1;
+    stream->ioe[0] = context->api->io_new(context->api, tick[0], PA_IO_EVENT_INPUT, io_cb, stream);
+    stream->ioe[0]->pcm = stream->pcm;
+    stream->ioe_events = PA_IO_EVENT_INPUT;
+    stream->out_enabled = 1;
+
+    /* Paused on a device that runs: silence, and the device stays polled. */
+    run_operation(stream, cork_run, 1);
+    check("paused: the pause has the device polled", stream->ioe[0]->events, PA_IO_EVENT_INPUT);
+    check("paused: the client's piece is taken", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    memset(stream->io_buf, 0x55, stream->io_buf_bytes);
+    writei_frame_size = stream->alsa_fs;
+    frames = __sync_fetch_and_add(&writei_frames, 0);
+    sound = __sync_fetch_and_add(&writei_sound, 0);
+    io_cb(context->api, stream->ioe[0], tick[0], PA_IO_EVENT_OUTPUT, stream);
+    check("paused, the device runs: it is given a turn's worth", __sync_fetch_and_add(&writei_frames, 0) - frames, 8);
+    check("paused, the device runs: what it is given is silence", __sync_fetch_and_add(&writei_sound, 0) - sound, 0);
+    check("paused, the device runs: the client's piece stays in the ring", ring_readable(stream->rb), sizeof(samples));
+    check("paused, the device runs: it stays polled", stream->ioe[0]->events, PA_IO_EVENT_INPUT);
+
+    /* The device stops during the pause. */
+    pcm_state = SND_PCM_STATE_PREPARED;
+    frames = __sync_fetch_and_add(&writei_frames, 0);
+    calls = __sync_fetch_and_add(&avail_calls, 0);
+    check("paused: loop starts", pa_threaded_mainloop_start(mainloop), 0);
+    nanosleep(&window, NULL);
+    turns = __sync_fetch_and_add(&avail_calls, 0) - calls;
+    check("paused, the device stopped: the loop does not turn on it", turns <= 2, 1);
+    if (turns > 2)
+        fprintf(stderr, "paused, the device stopped: %u turns in 100 ms\n", turns);
+
+    pa_threaded_mainloop_lock(mainloop);
+    check("paused, the device stopped: it is given nothing", __sync_fetch_and_add(&writei_frames, 0) - frames, 0);
+    check("paused, the device stopped: it is not polled", stream->ioe[0]->events, PA_IO_EVENT_NULL);
+    check("paused, the device stopped: the device is kept", stream->pcm != NULL, 1);
+    /* A write of the client during the pause does not have it polled. */
+    check("paused, the device stopped: write", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    check("paused, the device stopped: a write leaves it alone", stream->ioe[0]->events, PA_IO_EVENT_NULL);
+    /* Told to play: polled again. */
+    pcm_avail = 0;
+    run_operation(stream, cork_run, 0);
+    check("told to play: the device is polled again", stream->ioe[0]->events, PA_IO_EVENT_INPUT);
+    stream_detach_io(stream);
+    pa_threaded_mainloop_unlock(mainloop);
+    pa_threaded_mainloop_stop(mainloop);
+    writei_frame_size = 0;
+    close(tick[0]);
+    close(tick[1]);
+    free_stream(stream);
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop = pa_threaded_mainloop_new();
@@ -1239,6 +1329,8 @@ int main(int argc, char **argv)
         dead_device_cases(context);
     else if (argc == 2 && strcmp(argv[1], "pending") == 0)
         pending_cases(context);
+    else if (argc == 2 && strcmp(argv[1], "paused-idle") == 0)
+        paused_idle_cases(mainloop, context);
     else
         return 2;
     pa_context_unref(context);

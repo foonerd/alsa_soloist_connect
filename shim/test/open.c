@@ -530,6 +530,103 @@ dead_device_handed_over(pa_context *context, int writes_late)
     closes_done();
 }
 
+static double
+clock_ms(clockid_t clock)
+{
+    struct timespec ts;
+
+    clock_gettime(clock, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+/*
+ * Paused on a device that has stopped: the stream was told to play, got
+ * the card and was paused before anything was played, so there is nothing
+ * to keep running with silence. Such a device is ready for as long as it
+ * is polled, and the loop must not turn on it: the processor time the
+ * process uses during the pause says so. The card is still given up when
+ * the hand-over file appears, and it is back when the stream is told to
+ * play. Called with the loop running and the hand-over path set.
+ */
+static void
+paused_on_a_stopped_device(pa_threaded_mainloop *mainloop, pa_context *context, const char *path)
+{
+    const struct timespec pause = {0, 500 * 1000 * 1000};
+    const struct timespec step = {0, 20 * 1000 * 1000};
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
+    pa_stream *stream;
+    double wall, processor;
+    int fd, is_open, is_paused, state, waited, look;
+
+    pa_threaded_mainloop_lock(mainloop);
+    stream = pa_stream_new(context, "paused, the device stopped", &spec, NULL);
+    check("paused: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    is_open = stream->pcm != NULL;
+    state = is_open ? (int)snd_pcm_state(stream->pcm) : -1;
+    pa_operation_unref(pa_stream_cork(stream, 1, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    check("paused: the device is open", is_open, 1);
+    check("paused: the device has not started", state, SND_PCM_STATE_PREPARED);
+    for (waited = 0, is_paused = 0; !is_paused && waited < 3000; waited += 20)
+    {
+        nanosleep(&step, NULL);
+        pa_threaded_mainloop_lock(mainloop);
+        is_paused = stream->paused;
+        pa_threaded_mainloop_unlock(mainloop);
+    }
+    check("paused: the pause is taken", is_paused, 1);
+
+    wall = clock_ms(CLOCK_MONOTONIC);
+    processor = clock_ms(CLOCK_PROCESS_CPUTIME_ID);
+    nanosleep(&pause, NULL);
+    wall = clock_ms(CLOCK_MONOTONIC) - wall;
+    processor = clock_ms(CLOCK_PROCESS_CPUTIME_ID) - processor;
+    check("paused, the device stopped: the loop does not turn on it", processor * 2 < wall, 1);
+    if (processor * 2 >= wall)
+        fprintf(stderr, "paused, the device stopped: %.0f ms of processor time in %.0f ms\n", processor, wall);
+    pa_threaded_mainloop_lock(mainloop);
+    is_open = stream->pcm != NULL;
+    look = timer_set_ms(stream->yield_ev);
+    pa_threaded_mainloop_unlock(mainloop);
+    check("paused, the device stopped: the device is kept", is_open, 1);
+    check("paused, the device stopped: the library's own look goes on, 50 ms ahead", look, 50);
+
+    /* The file: the card is given up with no call of the client. */
+    fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    check("paused: the file appears", fd >= 0, 1);
+    if (fd >= 0)
+        close(fd);
+    for (waited = 0; is_open && waited < 3000; waited += 20)
+    {
+        nanosleep(&step, NULL);
+        pa_threaded_mainloop_lock(mainloop);
+        is_open = stream->pcm != NULL;
+        pa_threaded_mainloop_unlock(mainloop);
+    }
+    check("paused: the file is there, the client made no call, the device is closed", is_open, 0);
+
+    /* The file goes, and the stream is told to play. */
+    check("paused: the file is removed", unlink(path), 0);
+    closes_done();
+    pa_threaded_mainloop_lock(mainloop);
+    pa_operation_unref(pa_stream_cork(stream, 0, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    for (waited = 0; !is_open && waited < 3000; waited += 20)
+    {
+        nanosleep(&step, NULL);
+        pa_threaded_mainloop_lock(mainloop);
+        is_open = stream->pcm != NULL;
+        pa_threaded_mainloop_unlock(mainloop);
+    }
+    check("paused: with the file gone, told to play, the device is open", is_open, 1);
+
+    pa_threaded_mainloop_lock(mainloop);
+    check("paused: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    pa_threaded_mainloop_unlock(mainloop);
+    closes_done();
+}
+
 /*
  * The library holds the card and has nothing to do: the stream is told to
  * play and nothing is written, so the device does not wake the loop. The
@@ -602,6 +699,10 @@ idle_hand_over(pa_threaded_mainloop *mainloop, pa_context *context)
     check("idle: disconnect", pa_stream_disconnect(stream), 0);
     pa_stream_unref(stream);
     pa_threaded_mainloop_unlock(mainloop);
+    closes_done();
+
+    paused_on_a_stopped_device(mainloop, context, path);
+
     pa_threaded_mainloop_stop(mainloop);
     closes_done();
     unsetenv("APULSE_YIELD_PATH");
