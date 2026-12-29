@@ -1298,17 +1298,27 @@ cork_run(pa_operation *op)
         else
             shim_stream_maybe_yield(s);
     } else {
+        /*
+         * Told to play. Without a device this is the try that opens it
+         * only when no timer is set for that: a pause takes the timer
+         * away, so the resume after it opens at once. A stream that waits
+         * to play already has its timer, which does the trying, and a
+         * client that tells it to play again, as Soloist does at the start
+         * and at the end of a track, leaves the wait as it is set.
+         */
         s->want_running = 1;
         if (s->pcm) {
             stream_clock_start(s);
             s->paused = 0;
             shim_stream_set_output(s, 1);
-        } else if (shim_stream_acquire(s) == 0) {
-            s->paused = 0;
-            stream_clock_start(s);
-            shim_stream_set_output(s, 1);
-        } else {
-            shim_stream_schedule_acquire(s);
+        } else if (!s->acquire_ev) {
+            if (shim_stream_acquire(s) == 0) {
+                s->paused = 0;
+                stream_clock_start(s);
+                shim_stream_set_output(s, 1);
+            } else {
+                shim_stream_schedule_acquire(s);
+            }
         }
     }
     if (op->cb)

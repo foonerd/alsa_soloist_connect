@@ -305,11 +305,12 @@ What happens, in order:
 3. Once the file is gone, the next write or resume from Soloist reopens
    the card. If the other player still holds it, the library retries
    with a back-off of 50, 100, 200, 400 and then 800 ms, for as long as
-   Soloist wants to play. What Soloist writes in that time is kept and
-   is not a retry of its own. The diagnostics name the process that
-   holds the card: `pcm wait plughw:... holder=squeezelite` once, and
-   after seven waits `pcm open ... failed: Device or resource busy
-   holder=...` once. It keeps retrying.
+   Soloist wants to play. What Soloist writes in that time is kept.
+   Neither a write nor a repeated call to play is a retry of its own; a
+   resume after a pause is one, at once. The diagnostics name the
+   process that holds the card: `pcm wait plughw:... holder=squeezelite`
+   once, and after seven waits `pcm open ... failed: Device or resource
+   busy holder=...` once. It keeps retrying.
 
 The library never creates or removes the file. With the variable unset
 there is no hand-over: the card stays open from the first sound until

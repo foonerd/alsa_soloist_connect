@@ -1049,7 +1049,10 @@ timer_due(pa_context *context, pa_stream *stream)
  * 50, 100, 200, 400 and then every 800 ms. A write of the client in that
  * time is kept and is no try of its own: it does not open the device, it
  * leaves the wait that is set as it is, and the wait after it is the next
- * of the row. With no timer set, the write is the try.
+ * of the row. With no timer set, the write is the try. The same holds when
+ * the client tells a stream to play that waits to play already, as Soloist
+ * does at the start and at the end of a track: only the telling that finds
+ * no timer is a try.
  */
 static void
 waiting_cases(pa_context *context)
@@ -1081,6 +1084,15 @@ waiting_cases(pa_context *context)
     check("held: the row of waits has not moved on", stream->acquire_attempts, 1);
     check("held: the card is not yet called busy for good", stream->busy_fail_logged, 0);
     check("held: what was written is kept", ring_readable(stream->rb), one / 2 + 8 * one);
+    for (k = 0; k < 8; k++)
+    {
+        nanosleep(&moment, NULL);
+        run_operation(stream, cork_run, 0);
+    }
+    check("held: told to play eight times more, no tries", open_calls - opens, 1);
+    check("held: the wait that was set still stands", timer_stands(stream, &when), 1);
+    check("held: the row of waits has still not moved on", stream->acquire_attempts, 1);
+    check("held: the card is still not called busy for good", stream->busy_fail_logged, 0);
     timer_due(context, stream);
     check("held: the timer is the try", open_calls - opens, 2);
     check("held: the second wait is set", wait_set(stream), 100);
@@ -1104,6 +1116,14 @@ waiting_cases(pa_context *context)
     check("died: four writes are no tries", open_calls - opens, 0);
     check("died: the wait that was set stands", timer_stands(stream, &when), 1);
     check("died: it is the reopen that is waited for", stream->reopen_wait, 1);
+    for (k = 0; k < 4; k++)
+    {
+        nanosleep(&moment, NULL);
+        run_operation(stream, cork_run, 0);
+    }
+    check("died: told to play four times, no tries", open_calls - opens, 0);
+    check("died: the wait that was set still stands", timer_stands(stream, &when), 1);
+    check("died: the row of waits has not moved on", stream->acquire_attempts, 1);
     timer_due(context, stream);
     check("died: the timer is the try", open_calls - opens, 1);
     check("died: the second wait is set", wait_set(stream), 100);
@@ -1129,6 +1149,12 @@ waiting_cases(pa_context *context)
         check("handed over: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
     }
     check("handed over: the timer that was set stands", timer_stands(stream, &when), 1);
+    for (k = 0; k < 4; k++)
+    {
+        nanosleep(&moment, NULL);
+        run_operation(stream, cork_run, 0);
+    }
+    check("handed over: told to play four times, the timer still stands", timer_stands(stream, &when), 1);
     timer_due(context, stream);
     check("handed over: with the file there the timer is set again", wait_set(stream), 50);
     check("handed over: with the file there no open is tried", open_calls - opens, 0);
@@ -1149,6 +1175,24 @@ waiting_cases(pa_context *context)
     check("no timer: the try failed, and the first wait is set", wait_set(stream), 50);
     check("no timer: write again", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
     check("no timer: the second write is no try", open_calls - opens, 1);
+    dead_device_end(stream);
+
+    /* Paused and told to play: the pause took the timer away, so this
+     * telling is the try, at once, and the row of waits starts anew. */
+    stream = playing_stream(context, "waiting, paused and told to play");
+    run_operation(stream, cork_run, 1);
+    stream->pcm = NULL;
+    open_error = -EBUSY;
+    run_operation(stream, cork_run, 0);
+    timer_due(context, stream);
+    check("resume: the second wait is set", wait_set(stream), 100);
+    run_operation(stream, cork_run, 1);
+    check("resume: the pause takes the timer away", stream->acquire_ev != NULL, 0);
+    opens = open_calls;
+    run_operation(stream, cork_run, 0);
+    check("resume: told to play, the open is tried at once", open_calls - opens, 1);
+    check("resume: the first wait is set", wait_set(stream), 50);
+    open_error = -ENOENT;
     dead_device_end(stream);
 }
 
