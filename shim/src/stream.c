@@ -889,11 +889,17 @@ stream_release(pa_stream *s, int keep_position)
     s->release_pending = 0;
 }
 
+/*
+ * Opens the device for the stream. Only a connected stream has a device:
+ * an uncork or a write that comes after the disconnect opens none.
+ */
 int
 shim_stream_acquire(pa_stream *s)
 {
     if (s->pcm)
         return 0;
+    if (s->state != PA_STREAM_READY)
+        return -1;
     if (s->reopen_wait)
         return -1;
     if (pcm_closes_in_flight)
@@ -945,6 +951,8 @@ shim_stream_schedule_acquire(pa_stream *s)
         s->c->api->time_free(s->acquire_ev);
         s->acquire_ev = NULL;
     }
+    if (s->state != PA_STREAM_READY)
+        return;
     if (shim_yield_requested()) {
         s->acquire_ev = shim_after_ms(s->c->api, 50, acquire_retry, s);
         return;

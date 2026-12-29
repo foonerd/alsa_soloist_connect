@@ -48,7 +48,7 @@ if(BUILD_TESTING)
     target_include_directories(shim_timing_test PRIVATE include src ${ALSA_INCLUDE_DIRS})
     target_link_libraries(shim_timing_test PRIVATE ${ALSA_LIBRARIES} m pthread)
     set_target_properties(shim_timing_test PROPERTIES LINK_FLAGS
-        "-Wl,--wrap=snd_pcm_delay,--wrap=snd_pcm_avail,--wrap=snd_pcm_state,--wrap=snd_pcm_prepare,--wrap=snd_pcm_writei,--wrap=snd_pcm_nonblock,--wrap=snd_pcm_drop,--wrap=snd_pcm_close,--wrap=snd_pcm_poll_descriptors_revents,--wrap=access")
+        "-Wl,--wrap=snd_pcm_delay,--wrap=snd_pcm_avail,--wrap=snd_pcm_state,--wrap=snd_pcm_prepare,--wrap=snd_pcm_writei,--wrap=snd_pcm_nonblock,--wrap=snd_pcm_drop,--wrap=snd_pcm_close,--wrap=snd_pcm_poll_descriptors_revents,--wrap=snd_pcm_open,--wrap=access")
     if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_C_FLAGS MATCHES "-fsanitize=[^ ]*address")
         target_compile_options(shim_timing_test PRIVATE -fno-pie)
         set_property(TARGET shim_timing_test APPEND_STRING PROPERTY LINK_FLAGS " -no-pie")
@@ -60,7 +60,8 @@ if(BUILD_TESTING)
     add_test(NAME timing-dryspell COMMAND shim_timing_test dryspell)
     add_test(NAME timing-idle COMMAND shim_timing_test idle)
     add_test(NAME timing-dead-device COMMAND shim_timing_test dead-device)
-    set_tests_properties(timing-completion timing-lifecycle timing-precision timing-drain timing-dryspell timing-idle timing-dead-device PROPERTIES TIMEOUT 30)
+    add_test(NAME timing-pending COMMAND shim_timing_test pending)
+    set_tests_properties(timing-completion timing-lifecycle timing-precision timing-drain timing-dryspell timing-idle timing-dead-device timing-pending PROPERTIES TIMEOUT 30)
 
     # The open of the device, against ALSA itself, on a test device that is
     # held at one rate and one period (test/pcm_fixed.c).

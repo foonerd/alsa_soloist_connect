@@ -453,6 +453,11 @@ rely on is the same for both.
   ring and keeps the handle. The PCM is closed only on hand-over or
   disconnect, never from the I/O callback.
 - While running, one wakeup writes at most two periods.
+- A cork, a flush, a timing update and the calls on the context run on
+  the loop's next turn, and each holds its stream or context until then:
+  Soloist may disconnect and release either straight after the call. An
+  operation the loop never ran is cancelled when the loop is freed, and
+  lets go then. A stream that is no longer connected opens no card.
 - `--api-key` on Soloist's command line is overwritten two seconds after
   load, and on the first `pa_*` call, so `ps` and log uploads do not show
   the secret.

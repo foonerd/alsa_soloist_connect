@@ -95,10 +95,28 @@ int __wrap_snd_pcm_drop(snd_pcm_t *pcm)
     return 0;
 }
 
+static unsigned close_calls;
+
 int __wrap_snd_pcm_close(snd_pcm_t *pcm)
 {
     (void)pcm;
+    __sync_fetch_and_add(&close_calls, 1);
     return 0;
+}
+
+/* No device is opened here: each try is counted and fails as the test says. */
+static unsigned open_calls;
+static int open_error = -ENOENT;
+
+int __wrap_snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t stream,
+                        int mode)
+{
+    (void)name;
+    (void)stream;
+    (void)mode;
+    open_calls++;
+    *pcm = NULL;
+    return open_error;
 }
 
 static void
@@ -988,6 +1006,217 @@ dead_device_cases(pa_context *context)
     dead_device_end(stream);
 }
 
+/* From keep_begin() to keep_end() a call the library defers is kept. */
+static pa_defer_event *(*kept_defer_new)(pa_mainloop_api *, pa_defer_event_cb_t, void *);
+
+static void
+keep_begin(pa_context *context)
+{
+    kept_defer_new = context->api->defer_new;
+    deferred_cb = NULL;
+    context->api->defer_new = keep_deferred;
+}
+
+static void
+keep_end(pa_context *context)
+{
+    context->api->defer_new = kept_defer_new;
+}
+
+/* The kept call is made, as the loop makes it on its next turn. */
+static void
+run_deferred(pa_context *context)
+{
+    pa_mainloop_api *api = context->api;
+    void (*defer_free)(pa_defer_event *) = api->defer_free;
+    pa_defer_event_cb_t cb = deferred_cb;
+
+    deferred_cb = NULL;
+    api->defer_free = free_deferred;
+    if (cb)
+        cb(api, (pa_defer_event *)&deferred_token, deferred_userdata);
+    api->defer_free = defer_free;
+}
+
+static unsigned stream_answers;
+static unsigned context_answers;
+
+static void
+stream_answered(pa_stream *stream, int success, void *userdata)
+{
+    (void)stream;
+    (void)userdata;
+    stream_answers += success ? 1 : 1000;
+}
+
+static void
+context_answered(pa_context *context, int success, void *userdata)
+{
+    (void)context;
+    (void)userdata;
+    context_answers += success ? 1 : 1000;
+}
+
+/* The answer about a sink input ends with one call that carries none. */
+static void
+sink_input_answered(pa_context *context, const pa_sink_input_info *info, int eol, void *userdata)
+{
+    (void)context;
+    (void)info;
+    (void)userdata;
+    if (eol)
+        context_answers++;
+}
+
+/*
+ * A cork, a flush, a timing update and the calls on the context are run by
+ * the loop on its next turn. Between the call and that turn the client may
+ * let go of the stream or of the context, or disconnect the stream. What
+ * is run then finds its stream and its context still there, answers the
+ * client as it always did, and opens no device for a stream that is no
+ * longer connected.
+ */
+static void
+pending_cases(pa_context *context)
+{
+    static const float piece[4096];
+    pa_stream *stream;
+    pa_context *other;
+    pa_operation *operation;
+    pa_threaded_mainloop *loop;
+    pa_cvolume volume;
+    unsigned opens, closes;
+    int refs;
+
+    /* An operation holds its stream until it has run. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 44100, 2);
+    refs = stream->ref;
+    stream_answers = 0;
+    keep_begin(context);
+    operation = pa_stream_cork(stream, 1, stream_answered, NULL);
+    keep_end(context);
+    pa_operation_unref(operation);
+    check("cork: the operation holds the stream", stream->ref, refs + 1);
+    run_deferred(context);
+    check("cork: after it ran the stream is let go", stream->ref, refs);
+    check("cork: the client was answered once", stream_answers, 1);
+    free_stream(stream);
+
+    /* The client disconnects and lets go before the loop's turn: the
+     * operation runs on a stream that is still there, and frees it. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 44100, 2);
+    refs = stream->ref;
+    stream_answers = 0;
+    keep_begin(context);
+    operation = pa_stream_flush(stream, stream_answered, NULL);
+    keep_end(context);
+    pa_operation_unref(operation);
+    check("flush: the operation holds the stream", stream->ref, refs + 1);
+    check("flush, then gone: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+    run_deferred(context);
+    check("flush, then gone: the client was answered once", stream_answers, 1);
+
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 44100, 2);
+    refs = stream->ref;
+    stream_answers = 0;
+    keep_begin(context);
+    operation = pa_stream_update_timing_info(stream, stream_answered, NULL);
+    keep_end(context);
+    pa_operation_unref(operation);
+    check("timing: the operation holds the stream", stream->ref, refs + 1);
+    check("timing, then gone: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+    run_deferred(context);
+    check("timing, then gone: the client was answered once", stream_answers, 1);
+
+    /* Told to play, then disconnected before the loop's turn: the stream
+     * is not connected, and no device is opened or waited for. Nor by a
+     * write that comes after the disconnect. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 44100, 2);
+    stream->pcm = NULL;
+    stream->paused = 1;
+    stream_answers = 0;
+    keep_begin(context);
+    operation = pa_stream_cork(stream, 0, stream_answered, NULL);
+    keep_end(context);
+    pa_operation_unref(operation);
+    check("uncork, then disconnected: disconnect", pa_stream_disconnect(stream), 0);
+    opens = open_calls;
+    run_deferred(context);
+    closes_done();
+    check("uncork, then disconnected: no open is tried", open_calls - opens, 0);
+    check("uncork, then disconnected: no timer waits for a device", stream->acquire_ev != NULL, 0);
+    check("uncork, then disconnected: the client was answered once", stream_answers, 1);
+    opens = open_calls;
+    check("write after the disconnect: taken", pa_stream_write(stream, piece, sizeof(piece), NULL, 0, PA_SEEK_RELATIVE), 0);
+    closes_done();
+    check("write after the disconnect: no open is tried", open_calls - opens, 0);
+    check("write after the disconnect: no timer waits for a device", stream->acquire_ev != NULL, 0);
+    pa_stream_unref(stream);
+
+    /* The same for a call on the context. */
+    other = pa_context_new(context->api, "pending");
+    context_answers = 0;
+    keep_begin(context);
+    operation = pa_context_subscribe(other, PA_SUBSCRIPTION_MASK_SINK_INPUT, context_answered, NULL);
+    keep_end(context);
+    pa_operation_unref(operation);
+    check("subscribe: the operation holds the context", other->ref, 2);
+    pa_context_unref(other);
+    run_deferred(context);
+    check("subscribe, then gone: the client was answered once", context_answers, 1);
+
+    other = pa_context_new(context->api, "pending");
+    context_answers = 0;
+    keep_begin(context);
+    operation = pa_context_get_sink_input_info(other, 1, sink_input_answered, NULL);
+    keep_end(context);
+    pa_operation_unref(operation);
+    check("sink input: the operation holds the context", other->ref, 2);
+    pa_context_unref(other);
+    run_deferred(context);
+    check("sink input, then gone: the client was answered once", context_answers, 1);
+
+    other = pa_context_new(context->api, "pending");
+    context_answers = 0;
+    memset(&volume, 0, sizeof(volume));
+    volume.channels = 2;
+    volume.values[0] = volume.values[1] = PA_VOLUME_NORM;
+    keep_begin(context);
+    operation = pa_context_set_sink_input_volume(other, 1, &volume, context_answered, NULL);
+    keep_end(context);
+    pa_operation_unref(operation);
+    check("volume: the operation holds the context", other->ref, 2);
+    pa_context_unref(other);
+    run_deferred(context);
+    check("volume, then gone: the client was answered once", context_answers, 1);
+
+    /* The loop is freed before it ran the operation: a client that stopped
+     * the loop first and made the call after. The client has let go of the
+     * stream and of the context; the operation is all that holds them. It
+     * lets go when the loop is freed, and the device is closed. */
+    loop = pa_threaded_mainloop_new();
+    other = pa_context_new(pa_threaded_mainloop_get_api(loop), "never run");
+    stream = new_stream(other, PA_SAMPLE_FLOAT32LE, 44100, 2);
+    stream_answers = 0;
+    closes = close_calls;
+    operation = pa_stream_cork(stream, 1, stream_answered, NULL);
+    pa_stream_unref(stream);
+    pa_context_unref(other);
+    closes_done();
+    check("never run: the operation holds the stream and its device", close_calls - closes, 0);
+    check("never run: it is waiting", pa_operation_get_state(operation), PA_OPERATION_RUNNING);
+    pa_threaded_mainloop_free(loop);
+    closes_done();
+    check("never run: with the loop freed the device is closed", close_calls - closes, 1);
+    check("never run: the operation is cancelled", pa_operation_get_state(operation), PA_OPERATION_CANCELLED);
+    check("never run: the client is not answered", stream_answers, 0);
+    pa_operation_unref(operation);
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop = pa_threaded_mainloop_new();
@@ -1008,6 +1237,8 @@ int main(int argc, char **argv)
         idle_cases(mainloop, context);
     else if (argc == 2 && strcmp(argv[1], "dead-device") == 0)
         dead_device_cases(context);
+    else if (argc == 2 && strcmp(argv[1], "pending") == 0)
+        pending_cases(context);
     else
         return 2;
     pa_context_unref(context);

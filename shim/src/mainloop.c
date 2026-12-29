@@ -465,6 +465,20 @@ pa_threaded_mainloop_free(pa_threaded_mainloop *tm)
         return;
     }
     m = tm->m;
+    /*
+     * An operation this loop never ran lets go of what it holds. That may
+     * free a stream, and with it events of this loop, so it comes before
+     * the events are freed.
+     */
+    while (m->nde > 0) {
+        pa_defer_event *e = m->de[m->nde - 1];
+        void (*let_go)(void *) = e->let_go;
+        void *userdata = e->userdata;
+
+        api_defer_free(e);
+        if (let_go)
+            let_go(userdata);
+    }
     for (i = 0; i < m->nio; i++)
         free(m->io[i]);
     free(m->io);
@@ -584,15 +598,63 @@ pa_threaded_mainloop_stop(pa_threaded_mainloop *tm)
         pa_threaded_mainloop_lock(tm);
 }
 
+/*
+ * An operation is run on the loop's next turn. From the call that made it
+ * until it has run it holds the stream or the context it acts on: the
+ * client may let go of either in between, and the operation must find them
+ * there. It lets go of them last, after its own run has ended it.
+ */
 static void
 op_defer(pa_mainloop_api *a, pa_defer_event *e, void *userdata)
 {
     pa_operation *op = userdata;
+    pa_stream *s = op->s;
+    pa_context *c = op->c;
 
-    (void)a;
     a->defer_free(e);
     if (op->run)
         op->run(op);
+    if (s)
+        pa_stream_unref(s);
+    if (c)
+        pa_context_unref(c);
+}
+
+/*
+ * The loop was freed before it ran the operation: a client that stopped the
+ * loop first and made the call after. The operation is cancelled, the
+ * client is not answered, and the stream or the context is let go of, so
+ * that neither stays behind with the device open.
+ */
+static void
+op_never_ran(void *userdata)
+{
+    pa_operation *op = userdata;
+    pa_stream *s = op->s;
+    pa_context *c = op->c;
+
+    op->state = PA_OPERATION_CANCELLED;
+    pa_operation_unref(op);
+    if (s)
+        pa_stream_unref(s);
+    if (c)
+        pa_context_unref(c);
+}
+
+/*
+ * A call for the loop's next turn that holds something until it has been
+ * made. Should the loop be freed before it made the call, let_go is called
+ * in its place. Only this library's own loop does that: on a loop the
+ * client brought, the call is deferred as any other.
+ */
+void
+shim_defer_held(pa_mainloop_api *api, pa_defer_event_cb_t cb, void *userdata,
+                void (*let_go)(void *userdata))
+{
+    pa_defer_event *e = api->defer_new(api, cb, userdata);
+
+    if (e && api->defer_new == api_defer_new)
+        e->let_go = let_go;
 }
 
 void
@@ -601,7 +663,11 @@ shim_op_launch(pa_operation *op)
     if (!op || !op->api || !op->api->defer_new)
         return;
     op->ref++;
-    op->api->defer_new(op->api, op_defer, op);
+    if (op->s)
+        op->s->ref++;
+    if (op->c)
+        op->c->ref++;
+    shim_defer_held(op->api, op_defer, op, op_never_ran);
 }
 
 pa_time_event *

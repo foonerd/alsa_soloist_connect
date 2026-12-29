@@ -41,6 +41,7 @@ struct pa_defer_event {
     pa_defer_event_cb_t cb;
     void *userdata;
     int enabled;
+    void (*let_go)(void *userdata);
 };
 
 struct pa_mainloop {
@@ -174,6 +175,8 @@ void shim_api_hot(const char *fn);
 void shim_wakeup(pa_mainloop *m);
 void shim_finish_pending_releases(pa_mainloop *m);
 void shim_op_launch(pa_operation *op);
+void shim_defer_held(pa_mainloop_api *api, pa_defer_event_cb_t cb, void *userdata,
+                     void (*let_go)(void *userdata));
 pa_operation *shim_op_new(pa_mainloop_api *api, void (*run)(pa_operation *));
 void shim_op_done(pa_operation *op);
 int shim_yield_requested(void);
