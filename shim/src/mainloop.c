@@ -294,20 +294,27 @@ mainloop_iterate(pa_mainloop *m, int block)
         m->io[i]->pollfd = &fds[i + 1];
     }
 
+    /*
+     * The loop sleeps until its next timer is due, and no longer than
+     * 25 ms. poll() takes whole milliseconds, so the time that is left is
+     * rounded up: cut down, the last part of a millisecond before every
+     * timer was a wait of none, and the loop turned without a pause until
+     * the timer was due.
+     */
     timeout = block ? 25 : 0;
     gettimeofday(&now, NULL);
     for (i = 0; i < m->nte; i++) {
         pa_time_event *e = m->te[i];
-        long ms;
+        long long us;
 
         if (e->dead)
             continue;
-        ms = (e->when.tv_sec - now.tv_sec) * 1000 +
-             (e->when.tv_usec - now.tv_usec) / 1000;
-        if (ms < 0)
-            ms = 0;
-        if (timeout < 0 || ms < timeout)
-            timeout = (int)ms;
+        us = (long long)(e->when.tv_sec - now.tv_sec) * 1000000 +
+             (long long)(e->when.tv_usec - now.tv_usec);
+        if (us < 0)
+            us = 0;
+        if (us < (long long)timeout * 1000)
+            timeout = (int)((us + 999) / 1000);
     }
 
     if (m->poll_lock)

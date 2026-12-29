@@ -1484,6 +1484,112 @@ paused_idle_cases(pa_threaded_mainloop *mainloop, pa_context *context)
     free_stream(stream);
 }
 
+/*
+ * What the loop asks of poll() while the test watches a timer: every call,
+ * and every call that does not wait although the timer is still ahead.
+ */
+static pthread_mutex_t watch_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct timeval watch_when;
+static int watch_on;
+static unsigned watch_polls;
+static unsigned watch_early;
+static unsigned watch_fired;
+
+int __real_poll(struct pollfd *fds, nfds_t nfds, int timeout);
+
+int __wrap_poll(struct pollfd *fds, nfds_t nfds, int timeout)
+{
+    struct timeval now;
+
+    pthread_mutex_lock(&watch_lock);
+    if (watch_on && !watch_fired)
+    {
+        gettimeofday(&now, NULL);
+        watch_polls++;
+        if (timeout == 0 && timercmp(&now, &watch_when, <))
+            watch_early++;
+    }
+    pthread_mutex_unlock(&watch_lock);
+    return __real_poll(fds, nfds, timeout);
+}
+
+/*
+ * A build that fortifies calls poll() by this name wherever the compiler
+ * knows the size of the array, as the compiler of Ubuntu 22.04 does for the
+ * loop's own call. It is the same call and is watched the same way.
+ */
+int __wrap___poll_chk(struct pollfd *fds, nfds_t nfds, int timeout, size_t size)
+{
+    (void)size;
+    return __wrap_poll(fds, nfds, timeout);
+}
+
+static void
+watched_timer(pa_mainloop_api *api, pa_time_event *event, const struct timeval *tv,
+              void *userdata)
+{
+    (void)tv;
+    (void)userdata;
+    pthread_mutex_lock(&watch_lock);
+    watch_fired = 1;
+    pthread_mutex_unlock(&watch_lock);
+    api->time_free(event);
+}
+
+/*
+ * The loop sleeps until its next timer is due. poll() takes whole
+ * milliseconds: for the last part of one the loop must ask for a wait of a
+ * millisecond and not for none, or it turns without a pause until the
+ * timer is due. Twenty timers are set here, each 30 ms and a part of a
+ * millisecond ahead, with the loop running as it runs under Soloist.
+ */
+static void
+loop_timer_cases(pa_threaded_mainloop *mainloop, pa_context *context)
+{
+    const struct timespec step = {0, 2 * 1000 * 1000};
+    pa_mainloop_api *api = context->api;
+    unsigned round, waited, fired, all_fired = 0, polls = 0, early = 0;
+
+    check("loop timer: the loop starts", pa_threaded_mainloop_start(mainloop), 0);
+    for (round = 0; round < 20; round++)
+    {
+        pa_threaded_mainloop_lock(mainloop);
+        pthread_mutex_lock(&watch_lock);
+        gettimeofday(&watch_when, NULL);
+        watch_when.tv_usec += 30000 + 50 * (long)round;
+        if (watch_when.tv_usec >= 1000000)
+        {
+            watch_when.tv_sec++;
+            watch_when.tv_usec -= 1000000;
+        }
+        watch_polls = 0;
+        watch_early = 0;
+        watch_fired = 0;
+        watch_on = 1;
+        pthread_mutex_unlock(&watch_lock);
+        api->time_new(api, &watch_when, watched_timer, NULL);
+        pa_threaded_mainloop_unlock(mainloop);
+        for (waited = 0, fired = 0; !fired && waited < 3000; waited += 2)
+        {
+            nanosleep(&step, NULL);
+            pthread_mutex_lock(&watch_lock);
+            fired = watch_fired;
+            pthread_mutex_unlock(&watch_lock);
+        }
+        pthread_mutex_lock(&watch_lock);
+        watch_on = 0;
+        all_fired += watch_fired;
+        polls += watch_polls;
+        early += watch_early;
+        pthread_mutex_unlock(&watch_lock);
+    }
+    pa_threaded_mainloop_stop(mainloop);
+    check("loop timer: each of the twenty timers came due", all_fired, 20);
+    check("loop timer: the loop was seen to wait for them", polls >= 20, 1);
+    check("loop timer: no turn without a wait while a timer was still ahead", early, 0);
+    printf("loop timer: %u calls of poll for twenty timers, %u of them without a wait before the timer was due\n", polls, early);
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop = pa_threaded_mainloop_new();
@@ -1510,6 +1616,8 @@ int main(int argc, char **argv)
         paused_idle_cases(mainloop, context);
     else if (argc == 2 && strcmp(argv[1], "waiting") == 0)
         waiting_cases(context);
+    else if (argc == 2 && strcmp(argv[1], "loop-timer") == 0)
+        loop_timer_cases(mainloop, context);
     else
         return 2;
     pa_context_unref(context);
