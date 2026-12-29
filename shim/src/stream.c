@@ -15,6 +15,16 @@
  * exactly 0.5 s of FLOAT32, which was the old ring size. */
 #define SHIM_WRITE_SLACK 65536
 
+/*
+ * A client reads pa_timing_info by its layout. The structure begins with a
+ * time stamp, which takes sixteen bytes for a client built with a 64-bit
+ * time, as Soloist is on every architecture it is made for. A library
+ * built with a 32-bit time has every field behind the time stamp eight
+ * bytes off for such a client (CMakeLists.txt sets _TIME_BITS=64).
+ */
+_Static_assert(sizeof(((pa_timing_info *)0)->timestamp) == 2 * sizeof(int64_t),
+               "pa_timing_info must begin with a time stamp of sixteen bytes");
+
 static volatile int pcm_closes_in_flight;
 
 static void stream_release(pa_stream *s, int keep_position);
@@ -1521,6 +1531,26 @@ pa_stream_get_timing_info(pa_stream *s)
 {
     shim_api_hot("pa_stream_get_timing_info");
     shim_stream_update_timing(s);
+    /*
+     * While the hand-over file keeps a connected stream off the device,
+     * corked or told to play, the client is told 0 for the write position
+     * and 0 for the read position. Soloist fills a stream before it tells
+     * it to play. Told the count of what it has written while no device
+     * plays it, Soloist stays at "buffering" for as long as the file is
+     * there; told 0 for both, it reports "playing". A player that removes
+     * the file when Soloist reports "playing", as the Volumio plugin does,
+     * depends on that report.
+     *
+     * Nothing else is changed: the count itself stands, what was written is
+     * kept, and the playing field is as it is. With the file gone or the
+     * device open the client is told the positions as they are counted.
+     */
+    if (s->state == PA_STREAM_READY && !s->pcm && shim_yield_requested()) {
+        s->timing_held = s->timing;
+        s->timing_held.write_index = 0;
+        s->timing_held.read_index = 0;
+        return &s->timing_held;
+    }
     return &s->timing;
 }
 

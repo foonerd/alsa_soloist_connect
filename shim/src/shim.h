@@ -113,6 +113,9 @@ struct pa_stream {
     pa_sample_spec ss;
     pa_buffer_attr attr;
     pa_timing_info timing;
+    /* What the client is handed in place of it while the hand-over file
+     * keeps the stream off the device: a copy with both positions at 0. */
+    pa_timing_info timing_held;
     snd_pcm_t *pcm;
     struct ring *rb;
     char *io_buf;

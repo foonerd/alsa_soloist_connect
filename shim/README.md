@@ -303,8 +303,16 @@ What happens, in order:
 2. While the file exists, every attempt by Soloist to play is deferred.
    The library checks for the file every 50 ms and does not touch the
    card. The diagnostic is `pcm wait DEV: the hand-over file PATH is
-   there`, once for each wait.
-3. Once the file is gone the card is opened again. A stream that waits
+   there`, once for each wait. For as long as the file keeps a stream
+   off the card, Soloist is told 0 for that stream's write position and
+   0 for its read position, whatever it has written; what it writes is
+   kept and counted all the same. Told the count of what it has written
+   with no card to play it, Soloist stays at `buffering` for as long as
+   the file is there, and a player that removes the file when Soloist
+   reports `playing`, as the Volumio plugin does, depends on that
+   report.
+3. Once the file is gone Soloist is told the positions as they are
+   counted, and the card is opened again. A stream that waits
    to play has a timer for that and is given the card within 50 ms. A
    stream that was playing when the card was taken, and to which Soloist
    has written nothing since, is given it at Soloist's next write, and a
@@ -449,7 +457,10 @@ rely on is the same for both.
 - The played position is in client bytes: `write_index` minus the ring
   minus `snd_pcm_delay` on the PCM this library opened. A finished frame,
   including the last frame of a stream, is reported exactly. The read
-  index never goes backwards.
+  index never goes backwards. While the hand-over file keeps a stream
+  off the card, Soloist is told 0 for both positions
+  ([Sharing the card](#sharing-the-card-with-another-player)); the count
+  underneath stands, and it is what Soloist is told again afterwards.
 - One underflow per dry spell, when the ring is empty and the device
   holds nothing, including a dry spell the poll descriptor never reports.
   The library waits for what the device says it still holds, plus 20 ms,
@@ -615,7 +626,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Thirteen tests. Twelve use controlled ALSA responses without opening
+Fourteen tests. Thirteen use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -651,13 +662,22 @@ an audio device:
   of the client; a stream flushed or paused before that turn is left
   alone; one told to play with nothing to give is found dry; a stream
   the client has let go of is not written for, and a write the loop
-  never made lets go when the loop is freed).
+  never made lets go when the loop is freed);
+- the positions the client is told (the layout a client built with a
+  64-bit time reads; 0 for the write and the read position while the
+  hand-over file keeps the stream off the device, corked or told to
+  play, with the count, what was written and the playing field as they
+  are and no open of the device tried; the positions as they are counted
+  without the file, with a device and without one, and after a
+  hand-over).
 
-The thirteenth runs against ALSA itself, on a test device with no sound
+The fourteenth runs against ALSA itself, on a test device with no sound
 card behind it (`test/pcm_fixed.c`): the open at the device's own rate
 and at another; what is written about a device that is not opened, and
 how often; the waits between the tries; a device that dies in the moment
-of a hand-over; a close that does not return; and, with the loop running
+of a hand-over; a close that does not return; the positions the client is told while
+the hand-over file is there and once the device is open; and, with the
+loop running
 as it runs under Soloist, the hand-over of a card that is idle, a pause
 on a device that has stopped, and the first write to a device that does
 not say it is ready before it has started: after the open, by the
@@ -694,6 +714,14 @@ where each rule was learned; the rule holds everywhere.
   (0.2.10, issue 1: the microsecond round trip left the read index one
   frame short at 440 of every 441 positions at 44.1 kHz, and Soloist
   waited for that frame forever).
+- `pa_timing_info` begins with a time stamp, and Soloist reads the
+  structure by its layout. Soloist for 32-bit ARM is built with a 64-bit
+  time, so the library is built with one on every architecture, and the
+  build stops when the time stamp is not sixteen bytes. Up to 0.2.13 the
+  library for 32-bit ARM was built with a 32-bit time: every field
+  behind the time stamp reached Soloist eight bytes off, and it read the
+  write position as 0 and the count of what it had written as the
+  playing field.
 - Active XRUN recovery snapshots played bytes before preparing the PCM
   and freezing the clock. Ring-buffered data remains outstanding; paused
   streams and other recovery states retain their held positions.

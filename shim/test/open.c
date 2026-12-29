@@ -322,6 +322,65 @@ handed_over(pa_context *context)
 }
 
 /*
+ * The positions the client is told. While the hand-over file keeps the
+ * stream off the device they are 0, and what was written is kept and
+ * counted. With the file gone the device is opened and the client is told
+ * the positions as they are counted: all it has written, and a played
+ * position within it, and neither steps back while the device plays what
+ * was kept.
+ */
+static void
+held_positions(pa_context *context)
+{
+    static const int16_t samples[2 * 8192];
+    char path[] = "/tmp/shim-open-test-XXXXXX";
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
+    pa_stream *stream = pa_stream_new(context, "held positions", &spec, NULL);
+    const pa_timing_info *told;
+    int64_t write_told, read_told;
+    int fd = mkstemp(path);
+    unsigned turn;
+
+    check("positions: the file is made", fd >= 0, 1);
+    if (fd < 0)
+        return;
+    close(fd);
+    setenv("APULSE_YIELD_PATH", path, 1);
+
+    check("positions: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    check("positions: write", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    try_again(stream, 2);
+    told = pa_stream_get_timing_info(stream);
+    check("positions, held: the device is not open", stream->pcm != NULL, 0);
+    check("positions, held: the write position told is 0", told->write_index, 0);
+    check("positions, held: the read position told is 0", told->read_index, 0);
+    check("positions, held: the count stands", stream->timing.write_index, sizeof(samples));
+    check("positions, held: what was written is kept", ring_readable(stream->rb), sizeof(samples));
+
+    /* The file goes: the next try opens the device. */
+    check("positions: the file is removed", unlink(path), 0);
+    try_again(stream, 1);
+    check("positions, the file gone: the device is open", stream->pcm != NULL, 1);
+    told = pa_stream_get_timing_info(stream);
+    write_told = told->write_index;
+    read_told = told->read_index;
+    check("positions, the file gone: the write position told is all that was written", write_told, sizeof(samples));
+    check("positions, the file gone: the read position told is within it", read_told >= 0 && read_told <= write_told, 1);
+    for (turn = 0; turn < 10000 && ring_readable(stream->rb); turn++)
+        io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("positions: the device took what was kept", ring_readable(stream->rb), 0);
+    told = pa_stream_get_timing_info(stream);
+    check("positions, played: the write position told has not stepped back", told->write_index >= write_told, 1);
+    check("positions, played: the read position told has not stepped back", told->read_index >= read_told, 1);
+    check("positions, played: the read position told is within what was written", told->read_index <= told->write_index, 1);
+
+    unsetenv("APULSE_YIELD_PATH");
+    check("positions: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+}
+
+/*
  * A name ALSA does not know, and a rate the opened device does not do:
  * each is said once, however often the open is tried, and once more when
  * the reason has been another in between.
@@ -1030,6 +1089,7 @@ int main(int argc, char **argv)
 
     refused(context);
     handed_over(context);
+    held_positions(context);
     not_said_again(context);
     alsa_explains(context);
     waits_grow(context, "plug:no_device_of_this_name", "unknown name");

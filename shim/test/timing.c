@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <sched.h>
+#include <stddef.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -1721,6 +1722,137 @@ paused_idle_cases(pa_threaded_mainloop *mainloop, pa_context *context)
  * What the loop asks of poll() while the test watches a timer: every call,
  * and every call that does not wait although the timer is still ahead.
  */
+/* How many fields of the two differ, the two positions left out. */
+static int
+differ_beside_the_positions(const pa_timing_info *a, const pa_timing_info *b)
+{
+    return (a->timestamp.tv_sec != b->timestamp.tv_sec) +
+           (a->timestamp.tv_usec != b->timestamp.tv_usec) +
+           (a->synchronized_clocks != b->synchronized_clocks) +
+           (a->sink_usec != b->sink_usec) +
+           (a->source_usec != b->source_usec) +
+           (a->transport_usec != b->transport_usec) +
+           (a->playing != b->playing) +
+           (a->write_index_corrupt != b->write_index_corrupt) +
+           (a->read_index_corrupt != b->read_index_corrupt) +
+           (a->configured_sink_usec != b->configured_sink_usec) +
+           (a->configured_source_usec != b->configured_source_usec) +
+           (a->since_underrun != b->since_underrun);
+}
+
+/*
+ * What the client is told of the positions. It reads the structure by its
+ * layout, and the layout is the one a client built with a 64-bit time
+ * reads, on every architecture. While the hand-over file keeps a connected
+ * stream off the device, corked or told to play, the client is told 0 for
+ * the write position and 0 for the read position, and nothing else is
+ * changed: the count of what was written stands, what was written is kept,
+ * the playing field is the stream's own and no device is opened. Without
+ * the file the client is told the positions as they are counted, with a
+ * device and without one, and after a hand-over the played position is not
+ * behind where it was when the hand-over began.
+ */
+static void
+held_positions_cases(pa_context *context)
+{
+    static const float piece[8192];
+    const int64_t one = (int64_t)sizeof(piece);
+    const int64_t small = (int64_t)sizeof(dead_piece);
+    pa_sample_spec spec = {PA_SAMPLE_FLOAT32LE, 44100, 2};
+    pa_buffer_attr attr;
+    pa_stream *stream;
+    const pa_timing_info *told;
+    unsigned opens, k;
+
+    check("layout: the time stamp takes sixteen bytes", sizeof(((pa_timing_info *)0)->timestamp), 16);
+    check("layout: sink_usec", offsetof(pa_timing_info, sink_usec), 24);
+    check("layout: playing", offsetof(pa_timing_info, playing), 48);
+    check("layout: write_index", offsetof(pa_timing_info, write_index), 56);
+    check("layout: read_index", offsetof(pa_timing_info, read_index), 72);
+
+    memset(&attr, 0xff, sizeof(attr));
+    attr.tlength = 176400;
+    attr.minreq = 7056;
+
+    /* A start while the card is handed over, as Soloist makes it: the
+     * stream is connected corked, filled, and then told to play. */
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    opens = open_calls;
+    stream = pa_stream_new(context, "held start", &spec, NULL);
+    check("held start: connect", pa_stream_connect_playback(stream, NULL, &attr, PA_STREAM_START_CORKED, NULL, NULL), 0);
+    told = pa_stream_get_timing_info(stream);
+    check("held start, nothing written: the write position told", told->write_index, 0);
+    check("held start, nothing written: the read position told", told->read_index, 0);
+    for (k = 0; k < 6; k++)
+        check("held start: write", pa_stream_write(stream, piece, sizeof(piece), NULL, 0, PA_SEEK_RELATIVE), 0);
+    told = pa_stream_get_timing_info(stream);
+    check("held start, filled: the write position told is 0", told->write_index, 0);
+    check("held start, filled: the read position told is 0", told->read_index, 0);
+    check("held start, filled: the playing field told is the stream's own", told->playing, stream->timing.playing);
+    check("held start, filled: nothing else told differs", differ_beside_the_positions(told, &stream->timing), 0);
+    check("held start, filled: the count stands", stream->timing.write_index, 6 * one);
+    check("held start, filled: what was written is kept", ring_readable(stream->rb), (size_t)(6 * one));
+    run_operation(stream, cork_run, 0);
+    told = pa_stream_get_timing_info(stream);
+    check("held start, told to play: the write position told is 0", told->write_index, 0);
+    check("held start, told to play: the read position told is 0", told->read_index, 0);
+    check("held start, told to play: the playing field told is the stream's own", told->playing, stream->timing.playing);
+    check("held start, told to play: nothing else told differs", differ_beside_the_positions(told, &stream->timing), 0);
+    check("held start, told to play: the count stands", stream->timing.write_index, 6 * one);
+    check("held start, told to play: what was written is kept", ring_readable(stream->rb), (size_t)(6 * one));
+    check("held start: the open of the device is not tried", open_calls - opens, 0);
+    check("held start: the stream has no device", stream->pcm != NULL, 0);
+    /* The file goes, and no device is open yet. */
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    told = pa_stream_get_timing_info(stream);
+    check("held start, the file gone: the write position told is the count", told->write_index, 6 * one);
+    check("held start, the file gone: the read position told is the count", told->read_index, stream->timing.read_index);
+    check("held start, the file gone: nothing has been played", told->read_index, 0);
+    check("held start: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+
+    /* No file: a corked stream that is filled is told what it has written. */
+    opens = open_calls;
+    stream = pa_stream_new(context, "free start", &spec, NULL);
+    check("free start: connect", pa_stream_connect_playback(stream, NULL, &attr, PA_STREAM_START_CORKED, NULL, NULL), 0);
+    for (k = 0; k < 6; k++)
+        check("free start: write", pa_stream_write(stream, piece, sizeof(piece), NULL, 0, PA_SEEK_RELATIVE), 0);
+    told = pa_stream_get_timing_info(stream);
+    check("free start, filled: the write position told is the count", told->write_index, 6 * one);
+    check("free start, filled: the read position told", told->read_index, 0);
+    check("free start, filled: nothing else told differs", differ_beside_the_positions(told, &stream->timing), 0);
+    check("free start: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+
+    /* A stream that plays is told the positions as they are counted. The
+     * file comes: the device is given up, what the library held is dropped
+     * and the write position is brought back to where the sound stopped,
+     * as at every hand-over, and the client is told 0 for both. */
+    stream = playing_stream(context, "handed over while it plays");
+    told = pa_stream_get_timing_info(stream);
+    check("playing: the write position told is the count", told->write_index, small);
+    check("playing: the read position told is the count", told->read_index, small / 2);
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    told = pa_stream_get_timing_info(stream);
+    closes_done();
+    check("handed over: the device is closed", stream->pcm != NULL, 0);
+    check("handed over: the write position told is 0", told->write_index, 0);
+    check("handed over: the read position told is 0", told->read_index, 0);
+    check("handed over: nothing else told differs", differ_beside_the_positions(told, &stream->timing), 0);
+    check("handed over: the played position stands where the sound stopped", stream->timing.read_index, small / 2);
+    check("handed over: the write position stands there too", stream->timing.write_index, small / 2);
+    /* The file goes. */
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    told = pa_stream_get_timing_info(stream);
+    check("handed over, the file gone: the read position told is where the sound stopped", told->read_index, small / 2);
+    check("handed over, the file gone: the write position told is the count", told->write_index, small / 2);
+    check("handed over: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+}
+
 static pthread_mutex_t watch_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct timeval watch_when;
 static int watch_on;
@@ -1853,6 +1985,8 @@ int main(int argc, char **argv)
         loop_timer_cases(mainloop, context);
     else if (argc == 2 && strcmp(argv[1], "first-write") == 0)
         first_write_cases(context);
+    else if (argc == 2 && strcmp(argv[1], "held-positions") == 0)
+        held_positions_cases(context);
     else
         return 2;
     pa_context_unref(context);

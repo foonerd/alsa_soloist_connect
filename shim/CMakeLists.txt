@@ -6,6 +6,12 @@ set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 add_compile_options(-Wall -Wextra -Werror -Wno-unused-parameter -O2)
+# A client reads pa_timing_info by its layout, and the structure begins with
+# a time stamp. Soloist for 32-bit ARM is built with a 64-bit time, so the
+# library is too, on every architecture (src/stream.c stops the build when
+# the time stamp is not sixteen bytes). A 64-bit time needs 64-bit file
+# offsets.
+add_compile_definitions(_TIME_BITS=64 _FILE_OFFSET_BITS=64)
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(ALSA REQUIRED alsa)
@@ -65,7 +71,8 @@ if(BUILD_TESTING)
     add_test(NAME timing-waiting COMMAND shim_timing_test waiting)
     add_test(NAME timing-loop-timer COMMAND shim_timing_test loop-timer)
     add_test(NAME timing-first-write COMMAND shim_timing_test first-write)
-    set_tests_properties(timing-completion timing-lifecycle timing-precision timing-drain timing-dryspell timing-idle timing-dead-device timing-pending timing-paused-idle timing-waiting timing-loop-timer timing-first-write PROPERTIES TIMEOUT 30)
+    add_test(NAME timing-held-positions COMMAND shim_timing_test held-positions)
+    set_tests_properties(timing-completion timing-lifecycle timing-precision timing-drain timing-dryspell timing-idle timing-dead-device timing-pending timing-paused-idle timing-waiting timing-loop-timer timing-first-write timing-held-positions PROPERTIES TIMEOUT 30)
 
     # The open of the device, against ALSA itself, on a test device that is
     # held at one rate and one period (test/pcm_fixed.c).
