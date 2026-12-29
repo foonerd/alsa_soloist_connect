@@ -609,8 +609,8 @@ controlled ALSA responses without opening an audio device. CI runs them
 in the same container on every push, and the release workflow runs them
 for each architecture before it archives the library.
 
-GNU AddressSanitizer builds use non-PIE linking for the test executable;
-the shared library remains position-independent.
+GNU AddressSanitizer builds use non-PIE linking for the two test
+executables; the shared library remains position-independent.
 
 Related: [issue #1: tracks never end outside Volumio](https://github.com/foonerd/alsa_soloist_connect/issues/1).
 
