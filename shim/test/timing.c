@@ -936,7 +936,10 @@ dead_device_cases(pa_context *context)
 {
     const int64_t one = (int64_t)sizeof(dead_piece);
     const int64_t played = one / 2;
+    pa_threaded_mainloop *loop;
+    pa_context *own;
     pa_stream *stream;
+    unsigned closes;
 
     /* No hand-over: closed, with a timer that opens it; all is kept. */
     stream = dead_device_stream(context, "dead device, no hand-over");
@@ -1026,6 +1029,26 @@ dead_device_cases(pa_context *context)
     check("handed over first: what the client wrote is left", ring_readable(stream->rb), (size_t)one);
     check("handed over first: it is not a reopen that is waited for", stream->reopen_wait, 0);
     dead_device_end(stream);
+
+    /* The loop is freed before it made the deferred call: the client
+     * stopped the loop in that moment and has let go of the stream and of
+     * the context. The call that was never made is all that holds them.
+     * It lets go when the loop is freed, and the dead device is closed. */
+    loop = pa_threaded_mainloop_new();
+    own = pa_context_new(pa_threaded_mainloop_get_api(loop), "dead device, the loop goes");
+    stream = dead_device_stream(own, "dead device, the loop goes");
+    pcm_avail = -EIO;
+    io_cb(own->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    pcm_avail = 0;
+    check("the loop goes: the reopen is deferred", stream->reopen_pending, 1);
+    closes = close_calls;
+    pa_stream_unref(stream);
+    pa_context_unref(own);
+    closes_done();
+    check("the loop goes: the deferred call holds the stream and its device", close_calls - closes, 0);
+    pa_threaded_mainloop_free(loop);
+    closes_done();
+    check("the loop goes: with the loop freed the dead device is closed", close_calls - closes, 1);
 }
 
 /* Whether the stream's timer is the one that was set for this time. */

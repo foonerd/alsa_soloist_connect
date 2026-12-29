@@ -1042,6 +1042,19 @@ reopen_defer(pa_mainloop_api *a, pa_defer_event *e, void *userdata)
     pa_stream_unref(s);
 }
 
+/*
+ * The loop was freed before it made the call: the stream is let go of, and
+ * if the client has let go of it too, its dead device is closed with it.
+ */
+static void
+reopen_never_ran(void *userdata)
+{
+    pa_stream *s = userdata;
+
+    s->reopen_pending = 0;
+    pa_stream_unref(s);
+}
+
 static void
 stream_schedule_reopen(pa_stream *s)
 {
@@ -1051,7 +1064,7 @@ stream_schedule_reopen(pa_stream *s)
         return;
     s->reopen_pending = 1;
     s->ref++;
-    s->c->api->defer_new(s->c->api, reopen_defer, s);
+    shim_defer_held(s->c->api, reopen_defer, s, reopen_never_ran);
 }
 
 void
