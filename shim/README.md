@@ -281,7 +281,7 @@ owns the file:
 ```sh
 # before starting the other player
 touch /run/soloist/release-card
-sleep 0.3                      # the library closes on its next wakeup
+sleep 0.3                      # the library closes within 50 ms
 squeezelite -o hw:CARD=sndrpihifiberry ...
 
 # when the other player has finished
@@ -290,12 +290,14 @@ rm -f /run/soloist/release-card
 
 What happens, in order:
 
-1. The library sees the file on its next wakeup and closes the card. The
-   diagnostic is `pcm close handed off keep=1`. Audio already queued
-   inside the library at that moment is dropped; the position Soloist
-   sees is held where playback stopped. Pause Spotify before you hand
-   over if that matters. A card that fails in that same moment is given
-   up in the same way.
+1. The library sees the file within 50 ms and closes the card: it looks
+   every time the device wakes it, and every 50 ms on its own for as long
+   as it holds the card, so the hand-over does not wait for Soloist to
+   call. The diagnostic is `pcm close handed off keep=1`. Audio already
+   queued inside the library at that moment is dropped; the position
+   Soloist sees is held where playback stopped. Pause Spotify before you
+   hand over if that matters. A card that fails in that same moment is
+   given up in the same way.
 2. While the file exists, every attempt by Soloist to play is deferred.
    The library checks for the file every 50 ms and does not touch the
    card. The diagnostic is `pcm wait DEV: the hand-over file PATH is

@@ -26,6 +26,8 @@ static int64_t stream_played_bytes(pa_stream *s);
 static void stream_set_state(pa_stream *s, pa_stream_state_t st);
 static int stream_open_pcm(pa_stream *s);
 static void stream_schedule_reopen(pa_stream *s);
+static void stream_watch_yield(pa_stream *s);
+static void stream_unwatch_yield(pa_stream *s);
 static void stream_arm_underflow(pa_stream *s);
 static void stream_cancel_underflow(pa_stream *s);
 
@@ -796,6 +798,7 @@ stream_open_pcm(pa_stream *s)
      */
     stream_reset_acquire(s);
     s->open_fail_said = 0;
+    stream_watch_yield(s);
     shim_log("pcm open %s period=%lu buffer=%lu rate=%u client_fmt=%d alsa=%s\n",
              dev, (unsigned long)period, (unsigned long)buffer, rate,
              (int)s->ss.format, shim_alsa_format_name(s->alsa_fmt));
@@ -835,6 +838,7 @@ stream_detach_io(pa_stream *s)
 static void
 stream_close_pcm(pa_stream *s, int keep_position)
 {
+    stream_unwatch_yield(s);
     stream_cancel_underflow(s);
     s->underflow_sent = 0;
     if (s->pcm) {
@@ -1005,6 +1009,7 @@ stream_reopen_pcm(pa_stream *s)
             stream_hand_over(s);
         return;
     }
+    stream_unwatch_yield(s);
     stream_detach_io(s);
     if (s->pcm) {
         stream_abandon_pcm(s->pcm);
@@ -1047,6 +1052,43 @@ shim_stream_maybe_yield(pa_stream *s)
     if (!s || !s->pcm || !shim_yield_requested())
         return;
     stream_hand_over(s);
+}
+
+/*
+ * While the library holds the card it looks for the hand-over file every
+ * 50 ms on its own. The device wakes the loop only while there is something
+ * to give it, and the client calls when it has a reason to: with the ring
+ * dry neither comes, and the file would wait for the client's next call
+ * with the card still held.
+ */
+static void
+yield_watch(pa_mainloop_api *a, pa_time_event *e, const struct timeval *tv,
+            void *userdata)
+{
+    pa_stream *s = userdata;
+
+    (void)tv;
+    s->yield_ev = NULL;
+    if (a && a->time_free)
+        a->time_free(e);
+    shim_stream_maybe_yield(s);
+    stream_watch_yield(s);
+}
+
+static void
+stream_watch_yield(pa_stream *s)
+{
+    if (s->yield_ev || !s->pcm || !shim_yield_path_set())
+        return;
+    s->yield_ev = shim_after_ms(s->c->api, 50, yield_watch, s);
+}
+
+static void
+stream_unwatch_yield(pa_stream *s)
+{
+    if (s->yield_ev && s->c->api->time_free)
+        s->c->api->time_free(s->yield_ev);
+    s->yield_ev = NULL;
 }
 
 static void
@@ -1519,6 +1561,7 @@ pa_stream_unref(pa_stream *s)
         return;
     if (s->acquire_ev && s->c->api->time_free)
         s->c->api->time_free(s->acquire_ev);
+    stream_unwatch_yield(s);
     stream_cancel_underflow(s);
     shim_context_remove_stream(s->c, s);
     pa_context_unref(s->c);

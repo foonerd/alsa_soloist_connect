@@ -140,6 +140,7 @@ struct pa_stream {
     int64_t clock_last_played_bytes;
     int clock_running;
     pa_time_event *acquire_ev;
+    pa_time_event *yield_ev;
     int acquire_attempts;
     int busy_waits;
     int busy_wait_logged;
@@ -180,6 +181,7 @@ void shim_defer_held(pa_mainloop_api *api, pa_defer_event_cb_t cb, void *userdat
 pa_operation *shim_op_new(pa_mainloop_api *api, void (*run)(pa_operation *));
 void shim_op_done(pa_operation *op);
 int shim_yield_requested(void);
+int shim_yield_path_set(void);
 const char *shim_playback_device(void);
 int shim_external_volume(void);
 float shim_trim_gain(void);

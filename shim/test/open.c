@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <sched.h>
+#include <time.h>
 
 static unsigned checks;
 static unsigned failures;
@@ -529,6 +530,83 @@ dead_device_handed_over(pa_context *context, int writes_late)
     closes_done();
 }
 
+/*
+ * The library holds the card and has nothing to do: the stream is told to
+ * play and nothing is written, so the device does not wake the loop. The
+ * hand-over file appears and the client makes no call. The library gives
+ * the card up on its own, the first time and again after it has had the
+ * card back. The loop runs here as it runs under Soloist. The library
+ * looks every 50 ms; the test gives it three seconds on a loaded machine.
+ */
+static void
+idle_hand_over(pa_threaded_mainloop *mainloop, pa_context *context)
+{
+    static const int16_t samples[2 * 8192];
+    const struct timespec pause = {0, 300 * 1000 * 1000};
+    const struct timespec step = {0, 20 * 1000 * 1000};
+    char path[] = "/tmp/shim-open-test-XXXXXX";
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
+    pa_stream *stream;
+    int fd = mkstemp(path), is_open, turn, waited, look;
+
+    check("idle: the file is made", fd >= 0, 1);
+    if (fd < 0)
+        return;
+    close(fd);
+    check("idle: the file is not there at the start", unlink(path), 0);
+    setenv("APULSE_YIELD_PATH", path, 1);
+
+    check("idle: the loop starts", pa_threaded_mainloop_start(mainloop), 0);
+    pa_threaded_mainloop_lock(mainloop);
+    stream = pa_stream_new(context, "idle, handed over", &spec, NULL);
+    check("idle: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    is_open = stream->pcm != NULL;
+    look = timer_set_ms(stream->yield_ev);
+    pa_threaded_mainloop_unlock(mainloop);
+    check("idle: the device is open", is_open, 1);
+    check("idle: with the device open the library's own look is set, 50 ms ahead", look, 50);
+
+    for (turn = 0; turn < 2; turn++)
+    {
+        /* The loop has its turns with nothing to play: the look is made
+         * and set again, each time 50 ms ahead. Then the file. */
+        nanosleep(&pause, NULL);
+        pa_threaded_mainloop_lock(mainloop);
+        look = timer_set_ms(stream->yield_ev);
+        pa_threaded_mainloop_unlock(mainloop);
+        check("idle: after 300 ms the look is set again, 50 ms ahead", look, 50);
+        fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        check("idle: the file appears", fd >= 0, 1);
+        if (fd >= 0)
+            close(fd);
+        for (waited = 0, is_open = 1; is_open && waited < 3000; waited += 20)
+        {
+            nanosleep(&step, NULL);
+            pa_threaded_mainloop_lock(mainloop);
+            is_open = stream->pcm != NULL;
+            pa_threaded_mainloop_unlock(mainloop);
+        }
+        check("idle: the file is there, the client made no call, the device is closed", is_open, 0);
+
+        /* The file goes, and the client's write brings the device back. */
+        check("idle: the file is removed", unlink(path), 0);
+        closes_done();
+        pa_threaded_mainloop_lock(mainloop);
+        check("idle: write", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+        is_open = stream->pcm != NULL;
+        pa_threaded_mainloop_unlock(mainloop);
+        check("idle: with the file gone the write opens the device", is_open, 1);
+    }
+
+    pa_threaded_mainloop_lock(mainloop);
+    check("idle: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    pa_threaded_mainloop_unlock(mainloop);
+    pa_threaded_mainloop_stop(mainloop);
+    closes_done();
+    unsetenv("APULSE_YIELD_PATH");
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -567,6 +645,7 @@ int main(int argc, char **argv)
     waits_grow(context, "held48", "refusing device");
     dead_device_handed_over(context, 0);
     dead_device_handed_over(context, 1);
+    idle_hand_over(mainloop, context);
 
     pa_context_unref(context);
     pa_threaded_mainloop_free(mainloop);

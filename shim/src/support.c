@@ -201,6 +201,15 @@ shim_yield_requested(void)
     return access(p, F_OK) == 0;
 }
 
+/* A hand-over file is named, whether or not it is there. */
+int
+shim_yield_path_set(void)
+{
+    const char *p = getenv("APULSE_YIELD_PATH");
+
+    return p && p[0];
+}
+
 int
 shim_external_volume(void)
 {
