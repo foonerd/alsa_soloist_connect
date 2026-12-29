@@ -281,7 +281,7 @@ owns the file:
 ```sh
 # before starting the other player
 touch /run/soloist/release-card
-sleep 0.3                      # the library closes within 50 ms
+sleep 0.3                      # the library starts the close within 50 ms
 squeezelite -o hw:CARD=sndrpihifiberry ...
 
 # when the other player has finished
@@ -293,24 +293,30 @@ What happens, in order:
 1. The library sees the file within 50 ms and closes the card: it looks
    every time the device wakes it, and every 50 ms on its own for as long
    as it holds the card, so the hand-over does not wait for Soloist to
-   call. The diagnostic is `pcm close handed off keep=1`. Audio already
-   queued inside the library at that moment is dropped; the position
-   Soloist sees is held where playback stopped. Pause Spotify before you
-   hand over if that matters. A card that fails in that same moment is
-   given up in the same way.
+   call. The close runs on a thread of its own: the diagnostic `pcm
+   close handed off keep=1` is written when it is started, and the card
+   is free for the other player when ALSA's close has returned. Audio
+   already queued inside the library at that moment is dropped, whether
+   Soloist plays or is paused, and is not played later; the position
+   Soloist sees is held where playback stopped. A card that fails in
+   that same moment is given up in the same way.
 2. While the file exists, every attempt by Soloist to play is deferred.
    The library checks for the file every 50 ms and does not touch the
    card. The diagnostic is `pcm wait DEV: the hand-over file PATH is
    there`, once for each wait.
-3. Once the file is gone, the next write or resume from Soloist reopens
-   the card. If the other player still holds it, the library retries
-   with a back-off of 50, 100, 200, 400 and then 800 ms, for as long as
-   Soloist wants to play. What Soloist writes in that time is kept.
-   Neither a write nor a repeated call to play is a retry of its own; a
-   resume after a pause is one, at once. The diagnostics name the
-   process that holds the card: `pcm wait plughw:... holder=squeezelite`
-   once, and after seven waits `pcm open ... failed: Device or resource
-   busy holder=...` once. It keeps retrying.
+3. Once the file is gone the card is opened again. A stream that waits
+   to play has a timer for that and is given the card within 50 ms. A
+   stream that was playing when the card was taken, and to which Soloist
+   has written nothing since, is given it at Soloist's next write, and a
+   paused one when Soloist next resumes it. If the other player still
+   holds the card, the library retries with a back-off of 50, 100, 200,
+   400 and then 800 ms, for as long as Soloist wants to play. What
+   Soloist writes in that time is kept. Neither a write nor a repeated
+   call to play is a retry of its own; a resume after a pause is one, at
+   once. The diagnostics name the process that holds the card: `pcm wait
+   plughw:... holder=squeezelite` once, and after seven waits `pcm open
+   ... failed: Device or resource busy holder=...` once. It keeps
+   retrying.
 
 The library never creates or removes the file. With the variable unset
 there is no hand-over: the card stays open from the first sound until
@@ -447,10 +453,11 @@ rely on is the same for both.
   whose delay is exactly where it was is a software plugin with a stuck
   figure, and it is dry. A device that will not say gets the whole buffer; no spell
   lasts longer than twice the buffer. The next write that queues data
-  ends the spell, as does flush. A poll error on the descriptor goes
-  through the same recovery as any underrun: position sampled, clock
-  frozen, one prepare, a line in the diag. The next unpaused write
-  restarts a `PREPARED` device.
+  ends the spell, as do a flush and a hand-over of the card: a ring that
+  is still dry when the card is back is a new spell, and Soloist is told
+  again. A poll error on the descriptor goes through the same recovery
+  as any underrun: position sampled, clock frozen, one prepare, a line
+  in the diag. The next unpaused write restarts a `PREPARED` device.
 - `pa_stream_write` accepts a short prefix when the ring cannot take the
   whole buffer. Soloist writes 32 KiB and will not uncork if the call
   fails.
