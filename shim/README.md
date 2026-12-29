@@ -374,6 +374,7 @@ Every line the library can print:
 | `pcm open DEV period=P buffer=B rate=R client_fmt=F alsa=FMT` | the card opened; `P` and `B` in frames; `FMT` the format written |
 | `pcm wait DEV holder=NAME` | the card is busy; retrying; `NAME` is the process holding it |
 | `pcm wait DEV: the hand-over file PATH is there` | Soloist wants to play and the hand-over file keeps the card closed; written once for each wait; the library looks for the file every 50 ms |
+| `pcm wait DEV: an earlier close of the device has not returned` | the library closed the device (a hand-over, a device that died, a disconnect) and that close has not come back after seven waits; no device is opened until it has, and the open goes on being tried every 800 ms; written once for each wait |
 | `pcm open DEV failed: Device or resource busy holder=NAME` | still busy after seven retries; retrying every 800 ms |
 | `pcm open DEV failed: ERR (ALSA: TEXT)` | ALSA did not open the device string; `ERR` is its error and `TEXT` the first thing ALSA said about it, when it said anything; written once for as long as the error is the same; the library keeps retrying |
 | `pcm open DEV failed: WHAT (rate=R channels=C client_fmt=F)` | the device was opened and refused what Soloist plays, which is in the brackets; `WHAT` is the part refused: `the sample format is refused`, `the rate is refused`, `the channels are refused`, `no period is accepted`, `no buffer is accepted`, `the parameters are refused`, `the device is not prepared`, or `out of memory`; written once until the device has been open again; the library keeps retrying |
@@ -550,6 +551,7 @@ and compare with the archive you unpacked.
 | Soloist plays, the device is silent and the diagnostics never show `pcm open` | Soloist reached PipeWire and did not ask for PulseAudio | run Soloist where PipeWire is not within its reach; see [How it works](#how-it-works) |
 | `symbol lookup error` or `undefined symbol: pa_...` at startup | a Soloist newer than the ABI list | report the name; see [How it works](#how-it-works) |
 | Silence after another player used the card; diag says `pcm wait ... the hand-over file PATH is there` | the hand-over file is still present | remove it; the library opens the card within 50 ms if Soloist is playing, otherwise on its next play |
+| Silence after a hand-over or a device fault; diag says `pcm wait ... an earlier close of the device has not returned` | the device, or an ALSA plugin in front of it, does not return from its close | the card is opened as soon as the close returns; if it never does, restart Soloist and report the device and its ALSA configuration |
 
 ## Reporting a problem
 

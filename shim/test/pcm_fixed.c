@@ -12,6 +12,9 @@
  * rate     the one rate, in Hz
  * period   the one period, in frames
  * periods  the largest buffer, in periods; the smallest is two
+ * close_waits_for
+ *          a path; the close of the device does not return for as long
+ *          as a file of that name is there
  *
  * Two channels of S16.
  */
@@ -22,11 +25,13 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 struct fixed {
     snd_pcm_ioplug_t io;
     snd_pcm_uframes_t taken;
+    char *close_waits_for;
 };
 
 static int
@@ -76,9 +81,13 @@ static int
 fixed_close(snd_pcm_ioplug_t *io)
 {
     struct fixed *f = io->private_data;
+    const struct timespec step = {0, 10 * 1000 * 1000};
 
+    while (f->close_waits_for && access(f->close_waits_for, F_OK) == 0)
+        nanosleep(&step, NULL);
     if (io->poll_fd >= 0)
         close(io->poll_fd);
+    free(f->close_waits_for);
     free(f);
     return 0;
 }
@@ -124,6 +133,7 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
 {
     snd_config_iterator_t i, next;
     long rate = 48000, period = 1024, periods = 8;
+    const char *close_waits_for = NULL;
     struct fixed *f;
     int err;
 
@@ -142,6 +152,8 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
             continue;
         if (!strcmp(id, "periods") && snd_config_get_integer(n, &periods) == 0)
             continue;
+        if (!strcmp(id, "close_waits_for") && snd_config_get_string(n, &close_waits_for) == 0)
+            continue;
         SNDERR("shim_fixed: unknown or malformed field %s", id);
         return -EINVAL;
     }
@@ -153,6 +165,11 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
     f = calloc(1, sizeof(*f));
     if (!f)
         return -ENOMEM;
+    if (close_waits_for && !(f->close_waits_for = strdup(close_waits_for)))
+    {
+        free(f);
+        return -ENOMEM;
+    }
     f->io.version = SND_PCM_IOPLUG_VERSION;
     f->io.name = "Test device held at one rate and one period";
     f->io.callback = &fixed_callback;
@@ -163,6 +180,7 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
     if (f->io.poll_fd < 0)
     {
         err = -errno;
+        free(f->close_waits_for);
         free(f);
         return err;
     }
@@ -170,6 +188,7 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
     if (err < 0)
     {
         close(f->io.poll_fd);
+        free(f->close_waits_for);
         free(f);
         return err;
     }

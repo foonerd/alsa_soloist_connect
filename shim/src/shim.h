@@ -146,6 +146,8 @@ struct pa_stream {
     int busy_wait_logged;
     int busy_fail_logged;
     int yield_wait_logged;
+    int close_waits;
+    int close_wait_logged;
     int open_fail_said;
     int release_pending;
     int release_keep_position;

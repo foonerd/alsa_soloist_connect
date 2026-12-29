@@ -530,6 +530,8 @@ stream_reset_acquire(pa_stream *s)
     s->busy_wait_logged = 0;
     s->busy_fail_logged = 0;
     s->yield_wait_logged = 0;
+    s->close_waits = 0;
+    s->close_wait_logged = 0;
 }
 
 /*
@@ -547,6 +549,29 @@ stream_yield_holds(pa_stream *s)
         s->yield_wait_logged = 1;
         shim_log("pcm wait %s: the hand-over file %s is there\n",
                  shim_playback_device(), getenv("APULSE_YIELD_PATH"));
+    }
+    return 1;
+}
+
+/*
+ * No device is opened while the close of an earlier one is still on its
+ * way: on a card that takes one client the open would find it busy. A
+ * close returns within the first waits. One that has not returned after
+ * seven is said, once for each wait: for as long as it stays away the
+ * stream has no device, and without the line the log of such a player
+ * shows a stream that was started and nothing after it.
+ */
+static int
+stream_close_holds(pa_stream *s)
+{
+    if (!pcm_closes_in_flight)
+        return 0;
+    if (s->close_waits < 7)
+        s->close_waits++;
+    if (s->close_waits >= 7 && !s->close_wait_logged) {
+        s->close_wait_logged = 1;
+        shim_log("pcm wait %s: an earlier close of the device has not returned\n",
+                 shim_playback_device());
     }
     return 1;
 }
@@ -656,7 +681,7 @@ stream_open_pcm(pa_stream *s)
         return 0;
     if (stream_yield_holds(s))
         return -1;
-    if (pcm_closes_in_flight)
+    if (stream_close_holds(s))
         return -1;
 
     alsa_said[0] = '\0';
@@ -913,9 +938,9 @@ shim_stream_acquire(pa_stream *s)
         return -1;
     if (s->reopen_wait)
         return -1;
-    if (pcm_closes_in_flight)
-        return -1;
     if (stream_yield_holds(s))
+        return -1;
+    if (stream_close_holds(s))
         return -1;
     if (stream_open_pcm(s) < 0)
         return -1;

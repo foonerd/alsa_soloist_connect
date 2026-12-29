@@ -29,21 +29,13 @@ check(const char *name, int64_t actual, int64_t expected)
                 name, actual, expected);
 }
 
-/* Adds the test device to the configuration ALSA has loaded. */
+/* Adds the text to the configuration ALSA has loaded. */
 static int
-add_device(const char *module)
+add_config(const char *text)
 {
-    char text[1200];
     snd_input_t *in;
     int err;
 
-    err = snprintf(text, sizeof(text),
-                   "pcm_type.shim_fixed { lib \"%s\" }\n"
-                   "pcm.held48 { type shim_fixed  rate 48000  period 1024  periods 8 }\n"
-                   "pcm.broken48 { type shim_fixed  nonsense 1 }\n",
-                   module);
-    if (err < 0 || (size_t)err >= sizeof(text))
-        return -ENAMETOOLONG;
     err = snd_config_update();
     if (err < 0)
         return err;
@@ -53,6 +45,23 @@ add_device(const char *module)
     err = snd_config_load(snd_config, in);
     snd_input_close(in);
     return err;
+}
+
+/* Adds the test device. */
+static int
+add_device(const char *module)
+{
+    char text[1200];
+    int err;
+
+    err = snprintf(text, sizeof(text),
+                   "pcm_type.shim_fixed { lib \"%s\" }\n"
+                   "pcm.held48 { type shim_fixed  rate 48000  period 1024  periods 8 }\n"
+                   "pcm.broken48 { type shim_fixed  nonsense 1 }\n",
+                   module);
+    if (err < 0 || (size_t)err >= sizeof(text))
+        return -ENAMETOOLONG;
+    return add_config(text);
 }
 
 /*
@@ -530,6 +539,121 @@ dead_device_handed_over(pa_context *context, int writes_late)
     closes_done();
 }
 
+/*
+ * A close that does not return. The library closes a device on a thread of
+ * its own and opens none while such a close is on its way: on a card that
+ * takes one client the open would find it busy. A close that has not
+ * returned after seven waits is said, once; the open goes on being tried,
+ * and it goes through when the close has returned. The test device here
+ * does not return from its close for as long as the file is there.
+ */
+static void
+close_that_stays(pa_context *context)
+{
+    static const int expected[] = {50, 100, 200, 400, 800, 800, 800, 800, 800};
+    const char *line = "soloist-shim: pcm wait plug:stays48: an earlier close of the device has not returned";
+    char path[] = "/tmp/shim-open-test-XXXXXX";
+    char text[400];
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
+    pa_stream *first, *second;
+    const char *said;
+    unsigned k;
+    int fd = mkstemp(path);
+
+    check("stays: the file is made", fd >= 0, 1);
+    if (fd < 0)
+        return;
+    close(fd);
+    snprintf(text, sizeof(text),
+             "pcm.stays48 { type shim_fixed  rate 48000  period 1024  periods 8  close_waits_for \"%s\" }\n", path);
+    check("stays: the device is added", add_config(text), 0);
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:stays48", 1);
+
+    /* A stream has the device and lets it go: the close does not return. */
+    first = pa_stream_new(context, "stays, first", &spec, NULL);
+    check("stays: connect", pa_stream_connect_playback(first, NULL, NULL, 0, NULL, NULL), 0);
+    check("stays: the device is open", first->pcm != NULL, 1);
+    check("stays: disconnect", pa_stream_disconnect(first), 0);
+    pa_stream_unref(first);
+    check("stays: the close is on its way", __sync_fetch_and_add(&pcm_closes_in_flight, 0), 1);
+
+    /* The next stream waits: six tries, and nothing is said yet. */
+    second = pa_stream_new(context, "stays, second", &spec, NULL);
+    said_begin();
+    check("stays: connect while the close is on its way", pa_stream_connect_playback(second, NULL, NULL, 0, NULL, NULL), 0);
+    for (k = 0; k < 5; k++)
+    {
+        snprintf(text, sizeof(text), "stays: the wait before try %u", k + 2);
+        check(text, wait_set(second), expected[k]);
+        acquire_retry(context->api, second->acquire_ev, NULL, second);
+    }
+    said = said_end();
+    check("stays: no device while the close is on its way", second->pcm != NULL, 0);
+    check("stays: six waits, and it is not yet said", lines_equal(said, line), 0);
+
+    /* The seventh: said. */
+    said_begin();
+    acquire_retry(context->api, second->acquire_ev, NULL, second);
+    said = said_end();
+    check("stays: at the seventh wait it is said", lines_equal(said, line), 1);
+
+    /* And not again, for as long as it lasts; the tries go on. */
+    said_begin();
+    for (k = 6; k < 9; k++)
+    {
+        snprintf(text, sizeof(text), "stays: the wait before try %u", k + 2);
+        check(text, wait_set(second), expected[k]);
+        acquire_retry(context->api, second->acquire_ev, NULL, second);
+    }
+    said = said_end();
+    check("stays: it is not said again", lines_with(said, "has not returned"), 0);
+    check("stays: nothing is called failed", lines_with(said, "failed"), 0);
+    check("stays: still no device", second->pcm != NULL, 0);
+    check("stays: the next try is set", wait_set(second), 800);
+
+    /* The close returns: the next try opens the device. */
+    check("stays: the file is removed", unlink(path), 0);
+    closes_done();
+    said_begin();
+    acquire_retry(context->api, second->acquire_ev, NULL, second);
+    said = said_end();
+    check("stays: with the close returned the device is open", second->pcm != NULL, 1);
+    check("stays: the open is said", lines_starting(said, "soloist-shim: pcm open plug:stays48 period="), 1);
+
+    /* A new wait of the same stream is said anew. */
+    fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    check("stays: the file is there again", fd >= 0, 1);
+    if (fd >= 0)
+        close(fd);
+    stream_release(second, 0);
+    said_begin();
+    for (k = 0; k < 9; k++)
+        shim_stream_acquire(second);
+    said = said_end();
+    check("stays: a new wait is said once", lines_equal(said, line), 1);
+
+    /* While the hand-over file is there it is the file that keeps the
+     * device closed, and that is what is said: a try that may not open
+     * counts no wait for the close. */
+    stream_reset_acquire(second);
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    said_begin();
+    for (k = 0; k < 9; k++)
+        shim_stream_acquire(second);
+    said = said_end();
+    unsetenv("APULSE_YIELD_PATH");
+    check("stays: under a hand-over the file is what is said, once", lines_with(said, "the hand-over file /dev/null is there"), 1);
+    check("stays: under a hand-over the close is not said", lines_with(said, "has not returned"), 0);
+    check("stays: under a hand-over no wait for the close is counted", second->close_waits, 0);
+    check("stays: the file is removed again", unlink(path), 0);
+    closes_done();
+
+    check("stays: disconnect of the second", pa_stream_disconnect(second), 0);
+    pa_stream_unref(second);
+    closes_done();
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
+}
+
 static double
 clock_ms(clockid_t clock)
 {
@@ -746,6 +870,7 @@ int main(int argc, char **argv)
     waits_grow(context, "held48", "refusing device");
     dead_device_handed_over(context, 0);
     dead_device_handed_over(context, 1);
+    close_that_stays(context);
     idle_hand_over(mainloop, context);
 
     pa_context_unref(context);
