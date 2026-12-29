@@ -820,16 +820,15 @@ wait_set(pa_stream *stream)
 static const float dead_piece[4096];
 
 /*
- * A stream that plays, with the buffer Soloist asks for. Half a piece is
- * played; then the device takes no more and the client fills the buffer.
+ * A stream that plays, with the buffer Soloist asks for. A piece is
+ * written and half of it is played; then the device takes no more.
  */
 static pa_stream *
-dead_device_stream(pa_context *context, const char *name)
+playing_stream(pa_context *context, const char *name)
 {
     pa_sample_spec spec = {PA_SAMPLE_FLOAT32LE, 44100, 2};
     pa_buffer_attr attr;
     pa_stream *stream = pa_stream_new(context, name, &spec, NULL);
-    size_t room;
 
     memset(&attr, 0xff, sizeof(attr));
     attr.tlength = 176400;
@@ -852,6 +851,16 @@ dead_device_stream(pa_context *context, const char *name)
     pcm_avail = 1024;
     io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
     pcm_avail = 0;
+    return stream;
+}
+
+/* The playing stream, with its buffer filled by the client. */
+static pa_stream *
+dead_device_stream(pa_context *context, const char *name)
+{
+    pa_stream *stream = playing_stream(context, name);
+    size_t room;
+
     while ((room = pa_stream_writable_size(stream)) > 0)
     {
         if (room > sizeof(dead_piece))
@@ -860,7 +869,7 @@ dead_device_stream(pa_context *context, const char *name)
     }
     shim_stream_update_timing(stream);
     check("dead device: half a piece was played", stream->timing.read_index, (int64_t)sizeof(dead_piece) / 2);
-    check("dead device: the buffer is full", ring_readable(stream->rb), attr.tlength);
+    check("dead device: the buffer is full", ring_readable(stream->rb), stream->attr.tlength);
     return stream;
 }
 
@@ -1016,6 +1025,130 @@ dead_device_cases(pa_context *context)
     check("handed over first: the timer is left", wait_set(stream), 50);
     check("handed over first: what the client wrote is left", ring_readable(stream->rb), (size_t)one);
     check("handed over first: it is not a reopen that is waited for", stream->reopen_wait, 0);
+    dead_device_end(stream);
+}
+
+/* Whether the stream's timer is the one that was set for this time. */
+static int
+timer_stands(pa_stream *stream, const struct timeval *when)
+{
+    return stream->acquire_ev && stream->acquire_ev->when.tv_sec == when->tv_sec &&
+           stream->acquire_ev->when.tv_usec == when->tv_usec;
+}
+
+static void
+timer_due(pa_context *context, pa_stream *stream)
+{
+    closes_done();
+    if (stream->acquire_ev)
+        acquire_retry(context->api, stream->acquire_ev, NULL, stream);
+}
+
+/*
+ * While the library waits for the device its timer does the trying, after
+ * 50, 100, 200, 400 and then every 800 ms. A write of the client in that
+ * time is kept and is no try of its own: it does not open the device, it
+ * leaves the wait that is set as it is, and the wait after it is the next
+ * of the row. With no timer set, the write is the try.
+ */
+static void
+waiting_cases(pa_context *context)
+{
+    const struct timespec moment = {0, 5 * 1000 * 1000};
+    const size_t one = sizeof(dead_piece);
+    struct timeval when = {0, 0};
+    pa_stream *stream;
+    unsigned opens, k;
+
+    /* Another program holds the card when the stream is told to play. */
+    stream = playing_stream(context, "waiting, the card is held");
+    run_operation(stream, cork_run, 1);
+    stream->pcm = NULL;
+    open_error = -EBUSY;
+    opens = open_calls;
+    run_operation(stream, cork_run, 0);
+    check("held: told to play, the open is tried once", open_calls - opens, 1);
+    check("held: the first wait is set", wait_set(stream), 50);
+    if (stream->acquire_ev)
+        when = stream->acquire_ev->when;
+    for (k = 0; k < 8; k++)
+    {
+        nanosleep(&moment, NULL);
+        check("held: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    }
+    check("held: eight writes are no tries", open_calls - opens, 1);
+    check("held: the wait that was set stands", timer_stands(stream, &when), 1);
+    check("held: the row of waits has not moved on", stream->acquire_attempts, 1);
+    check("held: the card is not yet called busy for good", stream->busy_fail_logged, 0);
+    check("held: what was written is kept", ring_readable(stream->rb), one / 2 + 8 * one);
+    timer_due(context, stream);
+    check("held: the timer is the try", open_calls - opens, 2);
+    check("held: the second wait is set", wait_set(stream), 100);
+    open_error = -ENOENT;
+    dead_device_end(stream);
+
+    /* The device died and its reopen is waited for; the buffer has room. */
+    stream = playing_stream(context, "waiting, the device died");
+    device_dies(context, stream);
+    run_reopen(context, stream);
+    check("died: the device is closed", stream->pcm != NULL, 0);
+    check("died: the first wait is set", wait_set(stream), 50);
+    if (stream->acquire_ev)
+        when = stream->acquire_ev->when;
+    opens = open_calls;
+    for (k = 0; k < 4; k++)
+    {
+        nanosleep(&moment, NULL);
+        check("died: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    }
+    check("died: four writes are no tries", open_calls - opens, 0);
+    check("died: the wait that was set stands", timer_stands(stream, &when), 1);
+    check("died: it is the reopen that is waited for", stream->reopen_wait, 1);
+    timer_due(context, stream);
+    check("died: the timer is the try", open_calls - opens, 1);
+    check("died: the second wait is set", wait_set(stream), 100);
+    check("died: what was written is kept", ring_readable(stream->rb), one / 2 + 4 * one);
+    dead_device_end(stream);
+
+    /* The card is handed over: the first write sets the timer, and the
+     * writes after it leave it. */
+    stream = playing_stream(context, "waiting, handed over");
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    shim_stream_update_timing(stream);
+    closes_done();
+    check("handed over: the device is closed", stream->pcm != NULL, 0);
+    check("handed over: no timer before the client writes", stream->acquire_ev != NULL, 0);
+    opens = open_calls;
+    check("handed over: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    check("handed over: the write sets the timer", wait_set(stream), 50);
+    if (stream->acquire_ev)
+        when = stream->acquire_ev->when;
+    for (k = 0; k < 4; k++)
+    {
+        nanosleep(&moment, NULL);
+        check("handed over: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    }
+    check("handed over: the timer that was set stands", timer_stands(stream, &when), 1);
+    timer_due(context, stream);
+    check("handed over: with the file there the timer is set again", wait_set(stream), 50);
+    check("handed over: with the file there no open is tried", open_calls - opens, 0);
+    check("handed over: what was written is kept", ring_readable(stream->rb), 5 * one);
+    dead_device_end(stream);
+
+    /* No timer is set: the card was handed over and the file is gone.
+     * The write is the try, and the one write only. */
+    stream = playing_stream(context, "waiting, no timer");
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    shim_stream_update_timing(stream);
+    closes_done();
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    check("no timer: none is set", stream->acquire_ev != NULL, 0);
+    opens = open_calls;
+    check("no timer: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    check("no timer: the write is the try", open_calls - opens, 1);
+    check("no timer: the try failed, and the first wait is set", wait_set(stream), 50);
+    check("no timer: write again", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    check("no timer: the second write is no try", open_calls - opens, 1);
     dead_device_end(stream);
 }
 
@@ -1331,6 +1464,8 @@ int main(int argc, char **argv)
         pending_cases(context);
     else if (argc == 2 && strcmp(argv[1], "paused-idle") == 0)
         paused_idle_cases(mainloop, context);
+    else if (argc == 2 && strcmp(argv[1], "waiting") == 0)
+        waiting_cases(context);
     else
         return 2;
     pa_context_unref(context);

@@ -1539,9 +1539,14 @@ pa_stream_write(pa_stream *s, const void *data, size_t nbytes,
     if (n > 0) {
         stream_cancel_underflow(s);
         s->underflow_sent = 0;
+        /*
+         * Without a device, a write is the try that opens it only when no
+         * timer is set for that. While a timer waits it does the trying: a
+         * write is kept, opens nothing and leaves the wait as it is set.
+         */
         if (s->pcm && !s->paused)
             shim_stream_set_output(s, 1);
-        else if (!s->pcm && s->want_running) {
+        else if (!s->pcm && s->want_running && !s->acquire_ev) {
             if (shim_stream_acquire(s) == 0) {
                 s->paused = 0;
                 shim_stream_set_output(s, 1);

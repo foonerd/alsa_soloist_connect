@@ -62,7 +62,8 @@ if(BUILD_TESTING)
     add_test(NAME timing-dead-device COMMAND shim_timing_test dead-device)
     add_test(NAME timing-pending COMMAND shim_timing_test pending)
     add_test(NAME timing-paused-idle COMMAND shim_timing_test paused-idle)
-    set_tests_properties(timing-completion timing-lifecycle timing-precision timing-drain timing-dryspell timing-idle timing-dead-device timing-pending timing-paused-idle PROPERTIES TIMEOUT 30)
+    add_test(NAME timing-waiting COMMAND shim_timing_test waiting)
+    set_tests_properties(timing-completion timing-lifecycle timing-precision timing-drain timing-dryspell timing-idle timing-dead-device timing-pending timing-paused-idle timing-waiting PROPERTIES TIMEOUT 30)
 
     # The open of the device, against ALSA itself, on a test device that is
     # held at one rate and one period (test/pcm_fixed.c).
