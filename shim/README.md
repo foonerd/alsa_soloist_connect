@@ -380,7 +380,7 @@ Every line the library can print:
 | `pcm open DEV failed: WHAT (rate=R channels=C client_fmt=F)` | the device was opened and refused what Soloist plays, which is in the brackets; `WHAT` is the part refused: `the sample format is refused`, `the rate is refused`, `the channels are refused`, `no period is accepted`, `no buffer is accepted`, `the parameters are refused`, `the device is not prepared`, or `out of memory`; written once until the device has been open again; the library keeps retrying |
 | `pcm rate R refused (near=N)` | the card does not do rate `R`; use `plughw` or `plug`; written once, as the line above |
 | `cork 1 pcm=1` / `cork 0 pcm=1` | pause / play; `pcm=1` means the card is open |
-| `flush ring pcm=1 drop_unsafe=0 avail=N` | a seek or a track change discarded the queued audio |
+| `flush ring pcm=1 drop_unsafe=0 avail=N` | a seek or a track change discarded the queued audio; `drop_unsafe=1` says that a `prepare` left the device dead earlier on this stream, and that this flush closes the device and opens it again |
 | `write N -> M queued=Q paused=P pcm=C` | one of the first eight writes; `M < N` is a short write, normal when the ring is nearly full |
 | `ring dry, pcm STATE delay=D wait=Wms` | Soloist stopped supplying audio; the card still holds `D` frames (`-1`: it would not say); the library looks again in `W` ms |
 | `underflow after N ms, pcm STATE delay=D` | the dry spell was real; Soloist has been told, once, `N` ms after the ring ran dry |
@@ -456,8 +456,10 @@ rely on is the same for both.
   fails.
 - Cork keeps the PCM and feeds silence while it runs. A device that has
   stopped is not started with silence and not polled; it waits for
-  Soloist to play. Flush drops the ring and keeps the handle. The PCM is
-  closed only on hand-over or disconnect, never from the I/O callback.
+  Soloist to play. Flush drops the ring and keeps the handle; the one
+  exception is in [Notes from deployments](#notes-from-deployments). The
+  PCM is closed only on hand-over or disconnect, never from the I/O
+  callback.
 - While running, one wakeup writes at most two periods.
 - A cork, a flush, a timing update and the calls on the context run on
   the loop's next turn, and each holds its stream or context until then:
@@ -599,15 +601,47 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Five groups: exact completion across formats, rates and channel counts;
-the stream lifecycle (cork, flush, hand-over, reclaim, recovery); timing
-precision; drain and recovery; and the dry spell (one underflow per
-spell, on a stopped device, on a running device that reports nothing
-left, on a running device past the bound, re-arm on write and flush,
-nothing while corked or without a PCM, the poll-error recovery). They use
-controlled ALSA responses without opening an audio device. CI runs them
-in the same container on every push, and the release workflow runs them
-for each architecture before it archives the library.
+Twelve tests. Eleven use controlled ALSA responses without opening an
+audio device:
+
+- exact completion across formats, rates and channel counts;
+- the stream lifecycle (cork, flush, hand-over, reclaim, recovery);
+- timing precision;
+- drain and recovery;
+- the dry spell (one underflow per spell, on a stopped device, on a
+  running device that reports nothing left, on a running device past the
+  bound, re-arm on write and flush, nothing while corked or without a
+  PCM, the poll-error recovery);
+- the idle loop (no wake-up for a device that has nothing to play);
+- a device that dies (closed, and opened again by the stream's timer
+  with what the library held kept; given up as at every hand-over when
+  the hand-over file is there, also when the file goes in that moment,
+  for a paused stream, and when the card was handed over first; closed
+  with the loop when the loop is freed before it took the device away);
+- operations that still wait when their stream or context goes (a cork,
+  a flush, a timing update and the calls on the context each hold what
+  they run on; a stream that is no longer connected opens no card; an
+  operation the loop never ran lets go when the loop is freed);
+- a pause (silence for a running device and nothing else; a stopped
+  device left alone and not polled until the stream is told to play);
+- the wait for a device (the timer tries after 50, 100, 200, 400 and
+  then every 800 ms; what Soloist writes meanwhile is kept and is no
+  try, and neither is a repeated call to play, with the card held by
+  another program, after a device died and at a hand-over; with no timer
+  set the write is the try, and so is the resume after a pause);
+- the loop's sleep (it waits until its next timer is due and does not
+  turn without a pause while the timer is still ahead).
+
+The twelfth runs against ALSA itself, on a test device with no sound
+card behind it (`test/pcm_fixed.c`): the open at the device's own rate
+and at another; what is written about a device that is not opened, and
+how often; the waits between the tries; a device that dies in the moment
+of a hand-over; a close that does not return; and, with the loop running
+as it runs under Soloist, the hand-over of a card that is idle and a
+pause on a device that has stopped.
+
+CI runs them in the same container on every push, and the release
+workflow runs them for each architecture before it archives the library.
 
 GNU AddressSanitizer builds use non-PIE linking for the two test
 executables; the shared library remains position-independent.
@@ -663,8 +697,12 @@ where each rule was learned; the rule holds everywhere.
 - Flush discards the Pulse ring and resets the write/read indices. It
   does not `snd_pcm_drop` or `prepare`. Drop on a healthy Motivo
   MultiRoom handle killed `volumioOutput` on the second seek. Committed
-  ALSA audio plays out to the output-buffer bound. A dead handle
-  (`drop_unsafe` or a hard `avail` error) still reopens.
+  ALSA audio plays out to the output-buffer bound. A handle that answers
+  the flush with a hard `avail` error is closed and opened again. So is
+  the handle of a stream on which a `prepare` once left the device dead,
+  as it did on that switcher (`drop_unsafe=1` in the diagnostics): from
+  then on every flush of that stream closes the device and opens it
+  again.
 - `pa_context_connect` sets CONNECTING then READY in the same call.
 - The ring is sized in time at the client's frame size.
   `pa_stream_writable_size` is the room left against `tlength`.
