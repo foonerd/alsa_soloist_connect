@@ -647,8 +647,11 @@ of a hand-over; a close that does not return; and, with the loop running
 as it runs under Soloist, the hand-over of a card that is idle and a
 pause on a device that has stopped.
 
-CI runs them in the same container on every push, and the release
-workflow runs them for each architecture before it archives the library.
+CI runs them in the same container on every push, and once more under
+the address sanitizer, which stops a test at the first use of memory
+that was freed. The release workflow runs them for each architecture
+before it archives the library. To run them under the sanitizer
+yourself, add `-DCMAKE_C_FLAGS=-fsanitize=address` to the command above.
 
 GNU AddressSanitizer builds use non-PIE linking for the two test
 executables; the shared library remains position-independent.

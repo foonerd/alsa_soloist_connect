@@ -73,6 +73,13 @@ jobs:
         run: |
           docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
             bash /src/scripts/check-shim.sh
+      # A test that uses memory after it was freed passes without the
+      # sanitizer and is stopped at that use with it.
+      - name: The same tests under the address sanitizer
+        if: hashFiles('scripts/check-shim.sh') != ''
+        run: |
+          docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
+            bash /src/scripts/check-shim.sh -DCMAKE_C_FLAGS=-fsanitize=address
       - run: scripts/shim-release.sh archive amd64
       - name: Nothing was written outside out/ and dist/
         run: |
