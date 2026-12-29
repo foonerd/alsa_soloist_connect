@@ -26,6 +26,8 @@ static int64_t stream_played_bytes(pa_stream *s);
 static void stream_set_state(pa_stream *s, pa_stream_state_t st);
 static int stream_open_pcm(pa_stream *s);
 static void stream_schedule_reopen(pa_stream *s);
+static void stream_output_on(pa_stream *s);
+static void stream_first_write(pa_stream *s);
 static void stream_watch_yield(pa_stream *s);
 static void stream_unwatch_yield(pa_stream *s);
 static void stream_arm_underflow(pa_stream *s);
@@ -211,6 +213,7 @@ stream_prepare(pa_stream *s)
         shim_stream_set_output(s, 0);
         return -1;
     }
+    s->pcm_started = 0;
     avail = snd_pcm_avail(s->pcm);
     if (avail < 0) {
         /* prepare on the switcher leaves volumioOutput dead (Motivo).
@@ -224,6 +227,12 @@ stream_prepare(pa_stream *s)
             s->underflow_cb(s, s->underflow_cb_userdata);
         return -1;
     }
+    /*
+     * The device is prepared and has not started. What the library holds
+     * is for it all the same, and the client may make no call that says
+     * so: it writes when the library has room.
+     */
+    stream_first_write(s);
     return 0;
 }
 
@@ -321,6 +330,8 @@ io_cb(pa_mainloop_api *a, pa_io_event *e, int fd, pa_io_event_flags_t events,
         return;
     }
     if (wr > 0) {
+        if (!s->pcm_started && snd_pcm_state(s->pcm) == SND_PCM_STATE_RUNNING)
+            s->pcm_started = 1;
         ring_drop(s->rb, (size_t)wr * fs);
         if (ring_readable(s->rb) < fs) {
             shim_stream_set_output(s, 0);
@@ -819,6 +830,7 @@ stream_open_pcm(pa_stream *s)
         s->ioe_events = ev;
     }
     s->out_enabled = 1;
+    s->pcm_started = 0;
     free(fds);
     if (s->ss.rate)
         s->configured_sink_usec =
@@ -944,7 +956,7 @@ acquire_retry(pa_mainloop_api *a, pa_time_event *e, const struct timeval *tv,
             if (s->want_running) {
                 s->paused = 0;
                 stream_clock_start(s);
-                shim_stream_set_output(s, 1);
+                stream_output_on(s);
             }
             return;
         }
@@ -1065,6 +1077,74 @@ stream_schedule_reopen(pa_stream *s)
     s->reopen_pending = 1;
     s->ref++;
     shim_defer_held(s->c->api, reopen_defer, s, reopen_never_ran);
+}
+
+/*
+ * A device that has not started is taken as ready once, on the loop's next
+ * turn, whether or not it has said so.
+ *
+ * A device says it is ready through its descriptor, and the loop writes
+ * when it does. A device is free to say so only once it runs, and it runs
+ * once it has been written to: one that tells of room by a clock it starts
+ * with the stream is such a device. Left to its descriptor it stays prepared
+ * and nothing sounds. ALSA's own example of a player that polls writes
+ * first and polls once the device runs, for this reason.
+ *
+ * That turn is asked for wherever a stream that plays comes to face a
+ * device that has not started: when its output is turned on, and when a
+ * recovery has prepared the device under it.
+ *
+ * What is done is what the I/O path does for a device that is ready: it
+ * writes what the library holds, and with nothing to write it finds the
+ * stream dry. A device that is ready before it starts is served a turn of
+ * the loop earlier than its descriptor would have had it, and otherwise as
+ * before. A stream that was flushed, or paused, before that turn is not
+ * waiting to hear from the device any more, and is left alone; so is one
+ * the client has let go of.
+ */
+static void
+first_write_defer(pa_mainloop_api *a, pa_defer_event *e, void *userdata)
+{
+    pa_stream *s = userdata;
+
+    a->defer_free(e);
+    s->first_write_pending = 0;
+    if (s->ref > 1 && s->pcm && s->out_enabled && !s->pcm_started)
+        io_cb(a, NULL, -1, PA_IO_EVENT_OUTPUT, s);
+    pa_stream_unref(s);
+}
+
+/* The loop was freed before it made the write: the stream is let go of. */
+static void
+first_write_never_ran(void *userdata)
+{
+    pa_stream *s = userdata;
+
+    s->first_write_pending = 0;
+    pa_stream_unref(s);
+}
+
+static void
+stream_first_write(pa_stream *s)
+{
+    if (!s->pcm || s->pcm_started || s->first_write_pending)
+        return;
+    if (!s->c || !s->c->api || !s->c->api->defer_new)
+        return;
+    s->first_write_pending = 1;
+    s->ref++;
+    shim_defer_held(s->c->api, first_write_defer, s, first_write_never_ran);
+}
+
+/*
+ * The stream plays and may have audio for the device: the device is asked
+ * to say when it has room, and one that has not started is not waited for.
+ */
+static void
+stream_output_on(pa_stream *s)
+{
+    shim_stream_set_output(s, 1);
+    stream_first_write(s);
 }
 
 void
@@ -1324,12 +1404,12 @@ cork_run(pa_operation *op)
         if (s->pcm) {
             stream_clock_start(s);
             s->paused = 0;
-            shim_stream_set_output(s, 1);
+            stream_output_on(s);
         } else if (!s->acquire_ev) {
             if (shim_stream_acquire(s) == 0) {
                 s->paused = 0;
                 stream_clock_start(s);
-                shim_stream_set_output(s, 1);
+                stream_output_on(s);
             } else {
                 shim_stream_schedule_acquire(s);
             }
@@ -1569,11 +1649,11 @@ pa_stream_write(pa_stream *s, const void *data, size_t nbytes,
          * write is kept, opens nothing and leaves the wait as it is set.
          */
         if (s->pcm && !s->paused)
-            shim_stream_set_output(s, 1);
+            stream_output_on(s);
         else if (!s->pcm && s->want_running && !s->acquire_ev) {
             if (shim_stream_acquire(s) == 0) {
                 s->paused = 0;
-                shim_stream_set_output(s, 1);
+                stream_output_on(s);
             } else {
                 shim_stream_schedule_acquire(s);
             }

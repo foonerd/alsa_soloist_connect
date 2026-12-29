@@ -15,6 +15,11 @@
  * close_waits_for
  *          a path; the close of the device does not return for as long
  *          as a file of that name is there
+ * quiet_until_started
+ *          1: the device's descriptor is ready only while the device runs.
+ *          Before it has been started it does not say that there is room,
+ *          as a device does that tells of room by a clock it starts with
+ *          the stream
  *
  * Two channels of S16.
  */
@@ -25,6 +30,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -32,17 +38,48 @@ struct fixed {
     snd_pcm_ioplug_t io;
     snd_pcm_uframes_t taken;
     char *close_waits_for;
+    int quiet;
 };
+
+/* The descriptor of a quiet device is ready from its start to its stop. */
+static void
+fixed_ready(struct fixed *f, int ready)
+{
+    eventfd_t count;
+
+    if (!f->quiet)
+        return;
+    if (ready)
+        (void)!eventfd_write(f->io.poll_fd, 1);
+    else
+        (void)!eventfd_read(f->io.poll_fd, &count);
+}
 
 static int
 fixed_start(snd_pcm_ioplug_t *io)
 {
+    fixed_ready(io->private_data, 1);
     return 0;
 }
 
 static int
 fixed_stop(snd_pcm_ioplug_t *io)
 {
+    fixed_ready(io->private_data, 0);
+    return 0;
+}
+
+static int
+fixed_poll_revents(snd_pcm_ioplug_t *io, struct pollfd *pfd, unsigned int nfds,
+                   unsigned short *revents)
+{
+    struct fixed *f = io->private_data;
+
+    if (nfds != 1)
+        return -EINVAL;
+    *revents = pfd[0].revents;
+    if (f->quiet)
+        *revents = (pfd[0].revents & POLLIN) ? POLLOUT : 0;
     return 0;
 }
 
@@ -74,6 +111,7 @@ fixed_prepare(snd_pcm_ioplug_t *io)
     struct fixed *f = io->private_data;
 
     f->taken = 0;
+    fixed_ready(f, 0);
     return 0;
 }
 
@@ -99,6 +137,7 @@ static const snd_pcm_ioplug_callback_t fixed_callback = {
     .transfer = fixed_transfer,
     .prepare = fixed_prepare,
     .close = fixed_close,
+    .poll_revents = fixed_poll_revents,
 };
 
 static int
@@ -132,7 +171,7 @@ fixed_constrain(struct fixed *f, unsigned int rate, unsigned int period,
 SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
 {
     snd_config_iterator_t i, next;
-    long rate = 48000, period = 1024, periods = 8;
+    long rate = 48000, period = 1024, periods = 8, quiet = 0;
     const char *close_waits_for = NULL;
     struct fixed *f;
     int err;
@@ -154,6 +193,8 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
             continue;
         if (!strcmp(id, "close_waits_for") && snd_config_get_string(n, &close_waits_for) == 0)
             continue;
+        if (!strcmp(id, "quiet_until_started") && snd_config_get_integer(n, &quiet) == 0)
+            continue;
         SNDERR("shim_fixed: unknown or malformed field %s", id);
         return -EINVAL;
     }
@@ -174,9 +215,13 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
     f->io.name = "Test device held at one rate and one period";
     f->io.callback = &fixed_callback;
     f->io.private_data = f;
-    /* Always ready to be written to. */
-    f->io.poll_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
-    f->io.poll_events = POLLOUT;
+    f->quiet = quiet != 0;
+    /* Always ready to be written to, unless it is quiet until started. */
+    if (f->quiet)
+        f->io.poll_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    else
+        f->io.poll_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    f->io.poll_events = f->quiet ? POLLIN : POLLOUT;
     if (f->io.poll_fd < 0)
     {
         err = -errno;

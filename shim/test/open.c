@@ -751,6 +751,171 @@ paused_on_a_stopped_device(pa_threaded_mainloop *mainloop, pa_context *context, 
     closes_done();
 }
 
+/* Waits until the device has taken all the library holds, three seconds
+ * at most; what is left, and the state of the device, are handed back. */
+static size_t
+taken_by_the_device(pa_threaded_mainloop *mainloop, pa_stream *stream, int *state)
+{
+    const struct timespec step = {0, 20 * 1000 * 1000};
+    size_t left = 1;
+    int waited;
+
+    for (waited = 0; left && waited < 3000; waited += 20)
+    {
+        nanosleep(&step, NULL);
+        pa_threaded_mainloop_lock(mainloop);
+        left = ring_readable(stream->rb);
+        *state = stream->pcm ? (int)snd_pcm_state(stream->pcm) : -1;
+        pa_threaded_mainloop_unlock(mainloop);
+    }
+    return left;
+}
+
+/*
+ * A device that does not say it is ready before it has been started: its
+ * descriptor wakes the loop only while the device runs, as that of a device
+ * does that tells of room by a clock it starts with the stream. Such a
+ * device starts when it is written to, so the library has to write to it
+ * without being woken by it. A library that waits to be woken waits for
+ * good: the device stays prepared and nothing sounds. The first audio after
+ * the open is given to it, written before the stream was told to play or
+ * after, and what the library holds at a recovery that prepared it anew.
+ * Called with the loop running.
+ */
+static void
+first_write(pa_threaded_mainloop *mainloop, pa_context *context, const char *path)
+{
+    static const int16_t samples[2 * 8192];
+    const struct timespec pause = {0, 100 * 1000 * 1000};
+    const struct timespec step = {0, 20 * 1000 * 1000};
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
+    pa_stream *stream;
+    size_t left;
+    int state = -1, fd, is_open, waited;
+
+    check("quiet: the device is added",
+          add_config("pcm.quiet48 { type shim_fixed  rate 48000  period 1024  periods 8  quiet_until_started 1 }\n"), 0);
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:quiet48", 1);
+
+    /* As Soloist starts: connected paused, written to, told to play. */
+    pa_threaded_mainloop_lock(mainloop);
+    stream = pa_stream_new(context, "first write", &spec, NULL);
+    check("quiet: connect, corked",
+          pa_stream_connect_playback(stream, NULL, NULL, PA_STREAM_START_CORKED, NULL, NULL), 0);
+    check("quiet: write, corked", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    pa_operation_unref(pa_stream_cork(stream, 0, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    left = taken_by_the_device(mainloop, stream, &state);
+    check("quiet: written, then told to play: the device took it", left, 0);
+    check("quiet: written, then told to play: the device runs", state, SND_PCM_STATE_RUNNING);
+
+    /* A recovery prepares the device anew: it has stopped, and is quiet
+     * again. What the library held at that moment is given to it with no
+     * further call of the client: Soloist writes when the library has room,
+     * and a library that holds a full buffer is not written to. */
+    pa_threaded_mainloop_lock(mainloop);
+    check("quiet: write before the recovery", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    shim_stream_poll_error(stream);
+    state = stream->pcm ? (int)snd_pcm_state(stream->pcm) : -1;
+    left = ring_readable(stream->rb);
+    pa_threaded_mainloop_unlock(mainloop);
+    check("quiet: after the recovery the device has not started", state, SND_PCM_STATE_PREPARED);
+    check("quiet: at the recovery the library holds audio", left > 0, 1);
+    left = taken_by_the_device(mainloop, stream, &state);
+    check("quiet: after the recovery the device took what the library held", left, 0);
+    check("quiet: after the recovery the device runs", state, SND_PCM_STATE_RUNNING);
+
+    /* The card is handed over and comes back: the device is opened anew,
+     * has not started, and is given what is written all the same. */
+    fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    check("quiet: the hand-over file appears", fd >= 0, 1);
+    if (fd >= 0)
+        close(fd);
+    for (waited = 0, is_open = 1; is_open && waited < 3000; waited += 20)
+    {
+        nanosleep(&step, NULL);
+        pa_threaded_mainloop_lock(mainloop);
+        is_open = stream->pcm != NULL;
+        pa_threaded_mainloop_unlock(mainloop);
+    }
+    check("quiet: handed over, the device is closed", is_open, 0);
+    check("quiet: the file is removed", unlink(path), 0);
+    closes_done();
+    pa_threaded_mainloop_lock(mainloop);
+    check("quiet: write with the card back", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    is_open = stream->pcm != NULL;
+    state = is_open ? (int)snd_pcm_state(stream->pcm) : -1;
+    pa_threaded_mainloop_unlock(mainloop);
+    check("quiet: the write opens the device again, and it has not started", state, SND_PCM_STATE_PREPARED);
+    left = taken_by_the_device(mainloop, stream, &state);
+    check("quiet: opened again, the device took what was written", left, 0);
+    check("quiet: opened again, the device runs", state, SND_PCM_STATE_RUNNING);
+
+    /* A device that runs says when it has room: nothing is left for the
+     * loop's next turn by a write. */
+    pa_threaded_mainloop_lock(mainloop);
+    check("quiet: write to the running device", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    check("quiet: a running device is waited for", stream->first_write_pending, 0);
+    pa_threaded_mainloop_unlock(mainloop);
+    left = taken_by_the_device(mainloop, stream, &state);
+    check("quiet: the running device took what was written", left, 0);
+    pa_threaded_mainloop_lock(mainloop);
+    check("quiet: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    pa_threaded_mainloop_unlock(mainloop);
+    closes_done();
+
+    /* Told to play while the card is handed over: the stream's timer opens
+     * the device when the file has gone, and what was written before is
+     * given to it. */
+    fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    check("quiet, timer: the hand-over file appears", fd >= 0, 1);
+    if (fd >= 0)
+        close(fd);
+    pa_threaded_mainloop_lock(mainloop);
+    stream = pa_stream_new(context, "first write, opened by the timer", &spec, NULL);
+    check("quiet, timer: connect, corked",
+          pa_stream_connect_playback(stream, NULL, NULL, PA_STREAM_START_CORKED, NULL, NULL), 0);
+    check("quiet, timer: write", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    pa_operation_unref(pa_stream_cork(stream, 0, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    nanosleep(&pause, NULL);
+    pa_threaded_mainloop_lock(mainloop);
+    is_open = stream->pcm != NULL;
+    pa_threaded_mainloop_unlock(mainloop);
+    check("quiet, timer: while the file is there the device stays closed", is_open, 0);
+    check("quiet, timer: the file is removed", unlink(path), 0);
+    left = taken_by_the_device(mainloop, stream, &state);
+    check("quiet, timer: the timer opened the device and it took what was written", left, 0);
+    check("quiet, timer: the device runs", state, SND_PCM_STATE_RUNNING);
+    pa_threaded_mainloop_lock(mainloop);
+    check("quiet, timer: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    pa_threaded_mainloop_unlock(mainloop);
+    closes_done();
+
+    /* Told to play with nothing written: the first audio comes later. */
+    pa_threaded_mainloop_lock(mainloop);
+    stream = pa_stream_new(context, "first write, late", &spec, NULL);
+    check("quiet, late: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    pa_threaded_mainloop_unlock(mainloop);
+    nanosleep(&pause, NULL);
+    pa_threaded_mainloop_lock(mainloop);
+    state = stream->pcm ? (int)snd_pcm_state(stream->pcm) : -1;
+    check("quiet, late: write", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    pa_threaded_mainloop_unlock(mainloop);
+    check("quiet, late: the device is open and has not started", state, SND_PCM_STATE_PREPARED);
+    left = taken_by_the_device(mainloop, stream, &state);
+    check("quiet, late: the device took what was written", left, 0);
+    check("quiet, late: the device runs", state, SND_PCM_STATE_RUNNING);
+    pa_threaded_mainloop_lock(mainloop);
+    check("quiet, late: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    pa_threaded_mainloop_unlock(mainloop);
+    closes_done();
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
+}
+
 /*
  * The library holds the card and has nothing to do: the stream is told to
  * play and nothing is written, so the device does not wake the loop. The
@@ -826,6 +991,7 @@ idle_hand_over(pa_threaded_mainloop *mainloop, pa_context *context)
     closes_done();
 
     paused_on_a_stopped_device(mainloop, context, path);
+    first_write(mainloop, context, path);
 
     pa_threaded_mainloop_stop(mainloop);
     closes_done();

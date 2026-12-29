@@ -149,6 +149,8 @@ struct pa_stream {
     int open_fail_said;
     int reopen_pending;
     int reopen_wait;
+    int pcm_started;
+    int first_write_pending;
     int drop_unsafe;
     pa_time_event *underflow_ev;
     int underflow_sent;

@@ -1431,6 +1431,216 @@ pending_cases(pa_context *context)
 }
 
 /*
+ * A device that has not started is taken as ready once, on the loop's next
+ * turn, whether or not it has said so: it may say so only once it runs, and
+ * it runs once it has been written to. The write is left for the loop and
+ * made there, once for each turn, until the device runs. A device that
+ * runs is waited for as before. A stream that was flushed or paused before
+ * the loop's turn is left alone, one the client has let go of is not
+ * touched, and a call the loop never made lets go of the stream.
+ */
+static void
+first_write_cases(pa_context *context)
+{
+    const size_t one = sizeof(dead_piece);
+    pa_threaded_mainloop *loop;
+    pa_context *own;
+    pa_stream *stream;
+    unsigned frames, closes;
+    int tick[2];
+
+    /* The stream of every case here: a piece was written and the device
+     * took half of it and runs. The write found a device that had not
+     * started and left a call for the loop; the device was woken first, as
+     * a device that is ready is, and the loop's call finds it running. */
+    keep_begin(context);
+    stream = playing_stream(context, "first write");
+    keep_end(context);
+    /* The device's descriptor, as the open registers it with the loop. */
+    check("first write: pipe", pipe(tick), 0);
+    stream->ioe = calloc(1, sizeof(*stream->ioe));
+    stream->nioe = 1;
+    stream->ioe[0] = context->api->io_new(context->api, tick[0], PA_IO_EVENT_INPUT, io_cb, stream);
+    stream->ioe[0]->pcm = stream->pcm;
+    stream->ioe_events = PA_IO_EVENT_INPUT;
+    stream->out_enabled = 1;
+    check("started by its descriptor: the write left a call for the loop", deferred_cb == first_write_defer, 1);
+    check("started by its descriptor: the stream is held for the call", stream->ref, 2);
+    frames = writei_frames;
+    pcm_avail = 1024;
+    run_deferred(context);
+    check("started by its descriptor: the loop's call writes nothing", writei_frames - frames, 0);
+    check("started by its descriptor: the stream is let go of", stream->ref, 1);
+
+    /* The device runs: a write leaves nothing for the loop. */
+    keep_begin(context);
+    check("running: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    keep_end(context);
+    check("running: the device is waited for", deferred_cb == NULL, 1);
+
+    /* A recovery prepares the device: it has not started. The recovery
+     * leaves the call, and the loop's turn gives the device what the
+     * library held, with no call of the client in between: Soloist makes
+     * none while the library's buffer is full. */
+    frames = writei_frames;
+    keep_begin(context);
+    shim_stream_poll_error(stream);
+    keep_end(context);
+    check("recovered: the device has not started", pcm_state, SND_PCM_STATE_PREPARED);
+    check("recovered: the recovery leaves a call for the loop", deferred_cb == first_write_defer, 1);
+    check("recovered: the stream is held for the call", stream->ref, 2);
+    check("recovered: nothing is written before the loop's turn", writei_frames - frames, 0);
+    run_deferred(context);
+    check("recovered: the loop's turn writes to the device", writei_frames - frames, 1024);
+    check("recovered: the stream is let go of", stream->ref, 1);
+
+    /* The device took it and has still not started: a write leaves the
+     * call again, and a second write before the loop's turn leaves no
+     * second one. */
+    frames = writei_frames;
+    keep_begin(context);
+    check("prepared: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    check("prepared: the write leaves a call for the loop", deferred_cb == first_write_defer, 1);
+    check("prepared: nothing is written before the loop's turn", writei_frames - frames, 0);
+    deferred_cb = NULL;
+    check("prepared: write again", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    check("prepared: the second write leaves no second call", deferred_cb == NULL, 1);
+    keep_end(context);
+    check("prepared: the stream is held once", stream->ref, 2);
+    deferred_cb = first_write_defer;
+    deferred_userdata = stream;
+    run_deferred(context);
+    check("prepared: the loop's turn writes to the device", writei_frames - frames, 1024);
+    check("prepared: the stream is let go of", stream->ref, 1);
+
+    /* Still not started: the next write leaves the call again. When the
+     * device runs, no more. */
+    keep_begin(context);
+    check("not yet running: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    keep_end(context);
+    check("not yet running: the write leaves the call again", deferred_cb == first_write_defer, 1);
+    pcm_state = SND_PCM_STATE_RUNNING;
+    frames = writei_frames;
+    run_deferred(context);
+    check("not yet running: the loop's turn writes", writei_frames - frames, 1024);
+    keep_begin(context);
+    check("running again: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    keep_end(context);
+    check("running again: the device is waited for", deferred_cb == NULL, 1);
+
+    /* Flushed before the loop's turn: the stream has nothing for the device
+     * and does not wait to hear from it. The loop's call leaves it alone:
+     * nothing is written and no dry spell begins. */
+    keep_begin(context);
+    shim_stream_poll_error(stream);
+    check("flushed: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    keep_end(context);
+    check("flushed: the recovery left the call", deferred_cb == first_write_defer, 1);
+    run_operation(stream, flush_run, 0);
+    frames = writei_frames;
+    deferred_cb = first_write_defer;
+    deferred_userdata = stream;
+    run_deferred(context);
+    check("flushed before the turn: nothing is written", writei_frames - frames, 0);
+    check("flushed before the turn: no dry spell begins", stream->underflow_ev != NULL, 0);
+
+    /* Told to play with nothing to give, as a stream is that Soloist starts
+     * before it writes: the call is left, and the loop finds the stream
+     * dry, as it does on a device that says it is ready. */
+    run_operation(stream, cork_run, 1);
+    keep_begin(context);
+    run_operation(stream, cork_run, 0);
+    keep_end(context);
+    check("told to play, nothing written: the call is left", deferred_cb == first_write_defer, 1);
+    frames = writei_frames;
+    run_deferred(context);
+    check("told to play, nothing written: nothing is written", writei_frames - frames, 0);
+    check("told to play, nothing written: the dry spell begins", stream->underflow_ev != NULL, 1);
+
+    /* Paused before the loop's turn: a device that has not started is
+     * given nothing, silence neither. */
+    keep_begin(context);
+    shim_stream_poll_error(stream);
+    check("paused: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    keep_end(context);
+    check("paused: the recovery left the call", deferred_cb == first_write_defer, 1);
+    run_operation(stream, cork_run, 1);
+    deferred_cb = first_write_defer;
+    deferred_userdata = stream;
+    frames = writei_frames;
+    run_deferred(context);
+    check("paused before the turn: nothing is written", writei_frames - frames, 0);
+    /* While it is paused a write leaves nothing; told to play, the call. */
+    keep_begin(context);
+    check("paused: write again", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    check("paused: a write leaves no call", deferred_cb == NULL, 1);
+    run_operation(stream, cork_run, 0);
+    keep_end(context);
+    check("told to play: the call is left", deferred_cb == first_write_defer, 1);
+
+    /* The client disconnects and lets go before the loop's turn: the
+     * loop's call touches no device and lets go of the stream. */
+    frames = writei_frames;
+    check("gone: the stream is held for the call", stream->ref, 2);
+    check("gone: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+    run_deferred(context);
+    check("gone before the turn: nothing is written", writei_frames - frames, 0);
+    close(tick[0]);
+    close(tick[1]);
+
+    /* The client lets go without a disconnect before the loop's turn: the
+     * call is all that holds the stream. It writes nothing to a device
+     * nobody plays on, and with it the stream and its device go. */
+    keep_begin(context);
+    stream = playing_stream(context, "first write, let go");
+    keep_end(context);
+    check("let go: pipe", pipe(tick), 0);
+    stream->ioe = calloc(1, sizeof(*stream->ioe));
+    stream->nioe = 1;
+    stream->ioe[0] = context->api->io_new(context->api, tick[0], PA_IO_EVENT_INPUT, io_cb, stream);
+    stream->ioe[0]->pcm = stream->pcm;
+    stream->ioe_events = PA_IO_EVENT_INPUT;
+    stream->out_enabled = 1;
+    run_deferred(context);
+    keep_begin(context);
+    shim_stream_poll_error(stream);
+    check("let go: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    keep_end(context);
+    check("let go: the recovery left the call", deferred_cb == first_write_defer, 1);
+    frames = writei_frames;
+    closes = close_calls;
+    pcm_avail = 1024;
+    pa_stream_unref(stream);
+    closes_done();
+    check("let go: the call holds the stream and its device", close_calls - closes, 0);
+    run_deferred(context);
+    closes_done();
+    check("let go before the turn: nothing is written", writei_frames - frames, 0);
+    check("let go before the turn: the device is closed", close_calls - closes, 1);
+    close(tick[0]);
+    close(tick[1]);
+
+    /* The loop is freed before its turn, and the client has let go of the
+     * stream without a disconnect: the call that was never made lets go,
+     * and the device is closed. */
+    loop = pa_threaded_mainloop_new();
+    own = pa_context_new(pa_threaded_mainloop_get_api(loop), "first write, the loop goes");
+    stream = playing_stream(own, "first write, the loop goes");
+    check("the loop goes: the stream is held for the call", stream->ref, 2);
+    closes = close_calls;
+    pa_stream_unref(stream);
+    pa_context_unref(own);
+    closes_done();
+    check("the loop goes: the call holds the stream and its device", close_calls - closes, 0);
+    pa_threaded_mainloop_free(loop);
+    closes_done();
+    check("the loop goes: with the loop freed the device is closed", close_calls - closes, 1);
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+}
+
+/*
  * A paused stream feeds silence to a device that runs, and that is all it
  * gives it. A device that has stopped (it ran dry and was prepared, it
  * underran during the pause, or the pause came before the first sound) is
@@ -1641,6 +1851,8 @@ int main(int argc, char **argv)
         waiting_cases(context);
     else if (argc == 2 && strcmp(argv[1], "loop-timer") == 0)
         loop_timer_cases(mainloop, context);
+    else if (argc == 2 && strcmp(argv[1], "first-write") == 0)
+        first_write_cases(context);
     else
         return 2;
     pa_context_unref(context);

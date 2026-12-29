@@ -439,6 +439,13 @@ rely on is the same for both.
 - The open format is the client format at the client rate. Exact rate or
   the open fails. A `plug` in the device string is the converter; this
   library does not pick S16 or S32 and does not `set_rate_near`.
+- A device that has not started is not waited for. After an open, and
+  after a recovery that prepared the device, what the library holds is
+  written on the loop's next turn, whether or not the device's descriptor
+  says there is room; once the device runs, the library writes when the
+  descriptor says so. A device is free to say so only once it runs, and
+  it runs once it has been written to. This is the order of ALSA's own
+  example of a player that polls: write first, poll once it runs.
 - The played position is in client bytes: `write_index` minus the ring
   minus `snd_pcm_delay` on the PCM this library opened. A finished frame,
   including the last frame of a stream, is reported exactly. The read
@@ -608,8 +615,8 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Twelve tests. Eleven use controlled ALSA responses without opening an
-audio device:
+Thirteen tests. Twelve use controlled ALSA responses without opening
+an audio device:
 
 - exact completion across formats, rates and channel counts;
 - the stream lifecycle (cork, flush, hand-over, reclaim, recovery);
@@ -637,15 +644,25 @@ audio device:
   another program, after a device died and at a hand-over; with no timer
   set the write is the try, and so is the resume after a pause);
 - the loop's sleep (it waits until its next timer is due and does not
-  turn without a pause while the timer is still ahead).
+  turn without a pause while the timer is still ahead);
+- the first write (a device that has not started is written to on the
+  loop's next turn, once for each turn, until it runs, and a device that
+  runs is waited for; a recovery asks for that turn itself, with no call
+  of the client; a stream flushed or paused before that turn is left
+  alone; one told to play with nothing to give is found dry; a stream
+  the client has let go of is not written for, and a write the loop
+  never made lets go when the loop is freed).
 
-The twelfth runs against ALSA itself, on a test device with no sound
+The thirteenth runs against ALSA itself, on a test device with no sound
 card behind it (`test/pcm_fixed.c`): the open at the device's own rate
 and at another; what is written about a device that is not opened, and
 how often; the waits between the tries; a device that dies in the moment
 of a hand-over; a close that does not return; and, with the loop running
-as it runs under Soloist, the hand-over of a card that is idle and a
-pause on a device that has stopped.
+as it runs under Soloist, the hand-over of a card that is idle, a pause
+on a device that has stopped, and the first write to a device that does
+not say it is ready before it has started: after the open, by the
+client's call and by the stream's timer, after a recovery with no
+further call of the client, and after a hand-over.
 
 CI runs them in the same container on every push, and once more under
 the address sanitizer, which stops a test at the first use of memory
