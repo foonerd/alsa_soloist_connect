@@ -892,37 +892,13 @@ stream_close_pcm(pa_stream *s, int keep_position)
     }
 }
 
-void
-shim_finish_pending_releases(pa_mainloop *m)
-{
-    pa_stream **list;
-    int i, n;
-
-    if (!m || m->npending <= 0)
-        return;
-    list = m->pending_release;
-    n = m->npending;
-    m->pending_release = NULL;
-    m->npending = 0;
-    for (i = 0; i < n; i++) {
-        pa_stream *s = list[i];
-
-        stream_detach_io(s);
-        stream_close_pcm(s, s->release_keep_position);
-        s->release_pending = 0;
-        pa_stream_unref(s);
-    }
-    free(list);
-}
-
 static void
 stream_release(pa_stream *s, int keep_position)
 {
-    if (!s || (!s->pcm && !s->release_pending))
+    if (!s || !s->pcm)
         return;
     stream_detach_io(s);
     stream_close_pcm(s, keep_position);
-    s->release_pending = 0;
 }
 
 /*
@@ -1602,7 +1578,7 @@ pa_stream_unref(pa_stream *s)
     if (!s)
         return;
     shim_api_hot("pa_stream_unref");
-    if (s->pcm && s->ref == 1 && !s->release_pending)
+    if (s->pcm && s->ref == 1)
         stream_release(s, 0);
     if (--s->ref > 0)
         return;

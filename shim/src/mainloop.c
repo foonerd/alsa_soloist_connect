@@ -278,10 +278,8 @@ mainloop_iterate(pa_mainloop *m, int block)
     int nfds, i, timeout, n, nio;
     struct timeval now;
 
-    shim_finish_pending_releases(m);
     collect_dead_times(m);
     dispatch_defers(m);
-    shim_finish_pending_releases(m);
 
     if (m->quit)
         return -2;
@@ -332,7 +330,6 @@ mainloop_iterate(pa_mainloop *m, int block)
         }
     }
 
-    shim_finish_pending_releases(m);
     dispatch_defers(m);
     if (m->quit) {
         free(fds);
@@ -384,7 +381,6 @@ mainloop_iterate(pa_mainloop *m, int block)
     }
     m->in_dispatch = 0;
     free(isnap);
-    shim_finish_pending_releases(m);
 
     free(fds);
     return n > 0 ? 1 : 0;
@@ -400,7 +396,6 @@ mainloop_thread(void *arg)
     pthread_mutex_lock(&tm->lock);
     while (!tm->m->quit)
         mainloop_iterate(tm->m, 1);
-    shim_finish_pending_releases(tm->m);
     pthread_mutex_unlock(&tm->lock);
     return NULL;
 }
@@ -593,7 +588,6 @@ pa_threaded_mainloop_stop(pa_threaded_mainloop *tm)
     }
     tm->running = 0;
     tm->m->have_thread = 0;
-    shim_finish_pending_releases(tm->m);
     while (tm->lock_depth < depth)
         pa_threaded_mainloop_lock(tm);
 }

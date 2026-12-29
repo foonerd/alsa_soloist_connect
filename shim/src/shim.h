@@ -60,8 +60,6 @@ struct pa_mainloop {
     int have_thread;
     int in_poll;
     int in_dispatch;
-    pa_stream **pending_release;
-    int npending;
 };
 
 struct pa_threaded_mainloop {
@@ -149,8 +147,6 @@ struct pa_stream {
     int close_waits;
     int close_wait_logged;
     int open_fail_said;
-    int release_pending;
-    int release_keep_position;
     int reopen_pending;
     int reopen_wait;
     int drop_unsafe;
@@ -176,7 +172,6 @@ void shim_scrub_cmdline_secrets(void);
 void shim_api(const char *fn);
 void shim_api_hot(const char *fn);
 void shim_wakeup(pa_mainloop *m);
-void shim_finish_pending_releases(pa_mainloop *m);
 void shim_op_launch(pa_operation *op);
 void shim_defer_held(pa_mainloop_api *api, pa_defer_event_cb_t cb, void *userdata,
                      void (*let_go)(void *userdata));
