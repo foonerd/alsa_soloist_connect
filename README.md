@@ -2,14 +2,6 @@
 
 **ALSA output for Spotify Soloist: the Soloist ALSA shim, `libpulse.so.0`.**
 
-> **The Volumio plugin is no longer here.** Until 30 December 2026 this repository also held Spotify Soloist Connect, the Volumio plugin this library was written for. The plugin is maintained by Volumio since 23 December 2026.
->
-> - **To install it**, use the plugin store on a Volumio 4 player: **Plugins → Music Services → Spotify Soloist Connect**.
-> - **Its source and its problem reports** are Volumio's, in the `soloist_connect` folder of [volumio-plugins-sources-bookworm](https://github.com/volumio/volumio-plugins-sources-bookworm).
-> - **Its history, its releases `v0.9.3` to `v0.9.11` and the best effort build for Volumio 3** are in [volumio_soloist_connect](https://github.com/foonerd/volumio_soloist_connect).
->
-> A script that downloaded `soloist_connect/alsa-lib/<arch>/libpulse.so.0` from the main branch takes the same file as a release asset, whose address does not change: `https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v0.2.13/libpulse-<arch>.so.0`.
-
 [Spotify Soloist](https://developer.spotify.com/documentation/soloist) is Spotify's own Connect daemon. It has no ALSA output: it plays through PipeWire, or through the PulseAudio client library. This repository is one `libpulse.so.0`, the Soloist ALSA shim, that implements the PulseAudio client functions Soloist uses on top of ALSA. With it Soloist plays into any ALSA device, with no PulseAudio and no PipeWire on the system. It is the same library on Volumio, moOde, piCorePlayer or a distribution of your own.
 
 ```mermaid
@@ -30,6 +22,8 @@ The library is loaded into the Soloist process only. It is not a PulseAudio serv
 - The releases are the `shim-v` tags on the [releases page](https://github.com/foonerd/alsa_soloist_connect/releases).
 - The changes are in [`shim/CHANGELOG.md`](shim/CHANGELOG.md).
 
+The Volumio plugin, Spotify Soloist Connect, has moved to [volumio_soloist_connect](https://github.com/foonerd/volumio_soloist_connect).
+
 ---
 
 ## Where to go
@@ -38,25 +32,6 @@ The library is loaded into the Soloist process only. It is not a PulseAudio serv
 |---|---|
 | Soloist on any ALSA system: moOde, piCorePlayer, a distribution of your own | [`shim/README.md`](shim/README.md), from its Quick start |
 | To bundle the library in a product or a plugin | [Releases](#releases) below, and "Versions, archives and pinning" in [`shim/README.md`](shim/README.md#versions-archives-and-pinning) |
-| Spotify Connect on a Volumio 4 player | The plugin store on the player: **Plugins → Music Services → Spotify Soloist Connect**. The plugin is Volumio's: source and support are in the `soloist_connect` folder of [volumio-plugins-sources-bookworm](https://github.com/volumio/volumio-plugins-sources-bookworm). |
-| Spotify Connect on a Volumio 3 player | [volumio_soloist_connect](https://github.com/foonerd/volumio_soloist_connect), the best effort build of that plugin for Volumio 3 |
-
----
-
-## History
-
-The library was written inside Spotify Soloist Connect, the Volumio plugin, and the two were developed together in this repository.
-
-| Date | What |
-|---|---|
-| 18 August 2026 | First commit: the plugin and the library. |
-| 4 November 2026 | The library gets its own release line, the `shim-v` tags. |
-| 5 November 2026 | 0.2.13, the release the plugin has carried since its 0.9.9. |
-| 23 December 2026 | Volumio takes over the maintenance of the plugin, from its 0.9.12 on. |
-| 25 December 2026 | The plugin's history and its Volumio 3 build move to [volumio_soloist_connect](https://github.com/foonerd/volumio_soloist_connect). |
-| 30 December 2026 | 0.2.14. The plugin's files, tags and releases leave this repository. It is the library alone. |
-
-The plugin's releases `v0.9.3` to `v0.9.11` are on the [releases page of volumio_soloist_connect](https://github.com/foonerd/volumio_soloist_connect/releases): the same files under the same tags.
 
 ---
 
@@ -129,8 +104,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
 | Symptom | Where it belongs |
 |---|---|
 | The library: playback, tracks that do not end, underruns, stop hangs, on any system | [Issues](https://github.com/foonerd/alsa_soloist_connect/issues) in this repository. [Reporting a problem](shim/README.md#reporting-a-problem) lists what to attach. |
-| The plugin on Volumio 4: behaviour, packaging, install, Volumio integration | Volumio, through the `soloist_connect` folder of [volumio-plugins-sources-bookworm](https://github.com/volumio/volumio-plugins-sources-bookworm) |
-| The Volumio 3 build | [volumio_soloist_connect](https://github.com/foonerd/volumio_soloist_connect) says where |
+| The Volumio plugin | [volumio_soloist_connect](https://github.com/foonerd/volumio_soloist_connect) |
 | Soloist client bugs and crashes | [spotify/soloist issues](https://github.com/spotify/soloist/issues) (issue creation is currently restricted) |
 | Soloist questions, support, feature requests | the [Spotify Developer Community](https://developer.spotify.com/community) thread linked from the Soloist docs |
 | Spotify account, playback rights, Connect behaviour | Spotify support |
@@ -174,4 +148,3 @@ No affiliation, endorsement or sponsorship is claimed or implied.
 
 - [wheaten](https://github.com/wheaten/) started this work.
 - [nerd](https://github.com/foonerd/) took it over and carried it to the Volumio 4 ALSA path.
-- Volumio maintains the plugin from 0.9.12 on.
