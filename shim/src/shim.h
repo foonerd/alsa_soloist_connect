@@ -19,6 +19,14 @@
 
 struct ring;
 
+/*
+ * An event of a device stands for all the descriptors of the device, as the
+ * device gave them and in its order: asks. What they report is the device's
+ * to say, and it says it of all of them at once. Its events are every event
+ * off, where each descriptor is polled for nothing, or anything else, where
+ * each is polled for what the device asked. Any other event has the one
+ * descriptor fd. pollfd is the event's first place in the poll of the turn.
+ */
 struct pa_io_event {
     pa_mainloop *m;
     int fd;
@@ -26,6 +34,8 @@ struct pa_io_event {
     pa_io_event_cb_t cb;
     void *userdata;
     snd_pcm_t *pcm;
+    struct pollfd *asks;
+    int nasks;
     struct pollfd *pollfd;
 };
 
@@ -122,8 +132,7 @@ struct pa_stream {
     char *io_buf;
     size_t io_buf_bytes;
     snd_pcm_uframes_t period;
-    pa_io_event **ioe;
-    int nioe;
+    pa_io_event *ioe;
     pa_io_event_flags_t ioe_events;
     int out_enabled;
     volatile int paused;
@@ -216,6 +225,10 @@ void shim_stream_maybe_yield(pa_stream *s);
 void shim_stream_update_timing(pa_stream *s);
 void shim_stream_set_output(pa_stream *s, int enable);
 void shim_stream_poll_error(pa_stream *s);
+pa_io_event *shim_io_new_pcm(pa_mainloop_api *a, snd_pcm_t *pcm,
+                             const struct pollfd *asks, int nasks,
+                             pa_io_event_flags_t events, pa_io_event_cb_t cb,
+                             void *userdata);
 void shim_stream_schedule_acquire(pa_stream *s);
 int shim_stream_acquire(pa_stream *s);
 pa_time_event *shim_after_ms(pa_mainloop_api *api, unsigned ms,

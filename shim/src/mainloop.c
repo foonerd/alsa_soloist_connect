@@ -54,6 +54,45 @@ api_io_new(pa_mainloop_api *a, int fd, pa_io_event_flags_t events,
     return e;
 }
 
+/*
+ * The event of a device: one for all its descriptors, which are kept as
+ * the device gave them. No event when there is no memory for it.
+ */
+pa_io_event *
+shim_io_new_pcm(pa_mainloop_api *a, snd_pcm_t *pcm, const struct pollfd *asks,
+                int nasks, pa_io_event_flags_t events, pa_io_event_cb_t cb,
+                void *userdata)
+{
+    pa_mainloop *m = a->userdata;
+    pa_io_event *e = calloc(1, sizeof(*e));
+    pa_io_event **io;
+
+    if (!e)
+        return NULL;
+    if (nasks < 0)
+        nasks = 0;
+    e->asks = calloc((size_t)nasks + 1, sizeof(*e->asks));
+    io = e->asks ? realloc(m->io, (size_t)(m->nio + 1) * sizeof(*m->io)) : NULL;
+    if (!io) {
+        free(e->asks);
+        free(e);
+        return NULL;
+    }
+    if (nasks)
+        memcpy(e->asks, asks, (size_t)nasks * sizeof(*e->asks));
+    e->nasks = nasks;
+    e->m = m;
+    e->fd = nasks ? asks[0].fd : -1;
+    e->events = events;
+    e->cb = cb;
+    e->userdata = userdata;
+    e->pcm = pcm;
+    m->io = io;
+    m->io[m->nio++] = e;
+    shim_wakeup(m);
+    return e;
+}
+
 static void
 api_io_enable(pa_io_event *e, pa_io_event_flags_t events)
 {
@@ -75,6 +114,7 @@ api_io_free(pa_io_event *e)
             break;
         }
     }
+    free(e->asks);
     free(e);
     shim_wakeup(m);
 }
@@ -275,7 +315,7 @@ mainloop_iterate(pa_mainloop *m, int block)
 {
     struct pollfd *fds;
     pa_io_event **isnap = NULL;
-    int nfds, i, timeout, n, nio;
+    int nfds, i, k, timeout, n, nio;
     struct timeval now;
 
     collect_dead_times(m);
@@ -284,14 +324,33 @@ mainloop_iterate(pa_mainloop *m, int block)
     if (m->quit)
         return -2;
 
-    nfds = 1 + m->nio;
+    /*
+     * A place for the loop's own pipe, one for each event of a single
+     * descriptor, and for the event of a device one for each descriptor
+     * of the device, together and in the device's order.
+     */
+    nfds = 1;
+    for (i = 0; i < m->nio; i++)
+        nfds += m->io[i]->pcm ? m->io[i]->nasks : 1;
     fds = calloc((size_t)nfds, sizeof(*fds));
     fds[0].fd = m->wakeup[0];
     fds[0].events = POLLIN;
+    nfds = 1;
     for (i = 0; i < m->nio; i++) {
-        fds[i + 1].fd = m->io[i]->fd;
-        fds[i + 1].events = from_pa(m->io[i]->events);
-        m->io[i]->pollfd = &fds[i + 1];
+        pa_io_event *e = m->io[i];
+
+        e->pollfd = &fds[nfds];
+        if (!e->pcm) {
+            fds[nfds].fd = e->fd;
+            fds[nfds].events = from_pa(e->events);
+            nfds++;
+            continue;
+        }
+        for (k = 0; k < e->nasks; k++) {
+            fds[nfds].fd = e->asks[k].fd;
+            fds[nfds].events = e->events ? e->asks[k].events : 0;
+            nfds++;
+        }
     }
 
     /*
@@ -367,10 +426,23 @@ mainloop_iterate(pa_mainloop *m, int block)
 
         if (!io_registered(m, e) || !e->pollfd)
             continue;
-        if (e->pcm)
-            snd_pcm_poll_descriptors_revents(e->pcm, e->pollfd, 1, &revents);
-        else
+        /*
+         * What the descriptors of a device report is the device's to say,
+         * and ALSA has it asked with all of them at once: in the device's
+         * order, each with what the device asked it to be polled for and
+         * with what the poll found. Asked with one of several, a device
+         * refuses or takes the one for another.
+         */
+        if (e->pcm) {
+            if (!e->nasks)
+                continue;
+            for (k = 0; k < e->nasks; k++)
+                e->asks[k].revents = e->pollfd[k].revents;
+            snd_pcm_poll_descriptors_revents(e->pcm, e->asks,
+                                             (unsigned int)e->nasks, &revents);
+        } else {
             revents = e->pollfd->revents;
+        }
         /*
          * An error on a PCM descriptor is an underrun on hardware, a
          * hangup or a dead fd. The stream recovers it, with the position

@@ -33,6 +33,18 @@
  * prepares_counted_in
  *          a path; one byte is added to the file of that name each time
  *          the device is prepared
+ * descriptors
+ *          2: the device has two descriptors where it has one otherwise.
+ *          The first is the one it has otherwise, polled for room to write.
+ *          The second tells nothing of room and is polled for input that
+ *          never comes; with hangs_up_when it is the second that hangs up,
+ *          and the first goes on. The device says what its descriptors
+ *          report only when it is asked as ALSA has a caller ask: with
+ *          both, in its order, each with what the device asked it to be
+ *          polled for. Asked any other way it refuses and says nothing
+ * refusals_counted_in
+ *          a path; one byte is added to the file of that name each time
+ *          the device refuses to say what its descriptors report
  *
  * Two channels of S16.
  */
@@ -53,19 +65,39 @@ struct fixed {
     char *close_waits_for;
     char *hangs_up_when;
     char *prepares_counted_in;
+    char *refusals_counted_in;
     int far_end;
+    int second;
     int quiet;
 };
+
+/* What the device asks its two descriptors to be polled for. */
+#define FIXED_FIRST_ASKS (POLLOUT | POLLERR | POLLNVAL)
+#define FIXED_SECOND_ASKS (POLLIN | POLLERR | POLLNVAL)
+
+static void
+fixed_counted(const char *path)
+{
+    int fd;
+
+    if (path && (fd = open(path, O_WRONLY | O_APPEND | O_CLOEXEC)) >= 0)
+    {
+        (void)!write(fd, "c", 1);
+        close(fd);
+    }
+}
 
 /*
  * The descriptor of a device that can hang up is one end of a pipe, and the
  * device holds the other. The byte in the pipe keeps the descriptor ready;
- * with the far end closed it is hung up, and nothing brings it back.
+ * with the far end closed it is hung up, and nothing brings it back. The
+ * second descriptor of a device that has two is such a pipe with no byte in
+ * it: never ready, and hung up once its far end is closed.
  */
 static void
 fixed_far_end(struct fixed *f)
 {
-    if (f->far_end < 0 || access(f->hangs_up_when, F_OK) != 0)
+    if (f->far_end < 0 || !f->hangs_up_when || access(f->hangs_up_when, F_OK) != 0)
         return;
     close(f->far_end);
     f->far_end = -1;
@@ -96,6 +128,53 @@ static int
 fixed_stop(snd_pcm_ioplug_t *io)
 {
     fixed_ready(io->private_data, 0);
+    return 0;
+}
+
+static int
+fixed_two_count(snd_pcm_ioplug_t *io)
+{
+    (void)io;
+    return 2;
+}
+
+static int
+fixed_two_descriptors(snd_pcm_ioplug_t *io, struct pollfd *pfd, unsigned int space)
+{
+    struct fixed *f = io->private_data;
+
+    if (space < 2)
+        return -EINVAL;
+    pfd[0].fd = io->poll_fd;
+    pfd[0].events = FIXED_FIRST_ASKS;
+    pfd[0].revents = 0;
+    pfd[1].fd = f->second;
+    pfd[1].events = FIXED_SECOND_ASKS;
+    pfd[1].revents = 0;
+    return 2;
+}
+
+/*
+ * Both descriptors, in the device's order, each with what the device asked
+ * for it: anything else is refused. Room is told by the first alone, and
+ * only as room to write; an error is told from either.
+ */
+static int
+fixed_two_revents(snd_pcm_ioplug_t *io, struct pollfd *pfd, unsigned int nfds,
+                  unsigned short *revents)
+{
+    struct fixed *f = io->private_data;
+
+    if (nfds != 2 || pfd[0].fd != io->poll_fd || pfd[0].events != FIXED_FIRST_ASKS ||
+        pfd[1].fd != f->second || pfd[1].events != FIXED_SECOND_ASKS)
+    {
+        fixed_counted(f->refusals_counted_in);
+        return -EINVAL;
+    }
+    *revents = (unsigned short)((pfd[0].revents & POLLOUT) |
+                                ((pfd[0].revents | pfd[1].revents) &
+                                 (POLLERR | POLLHUP | POLLNVAL)));
+    fixed_far_end(f);
     return 0;
 }
 
@@ -145,14 +224,8 @@ static int
 fixed_prepare(snd_pcm_ioplug_t *io)
 {
     struct fixed *f = io->private_data;
-    int fd;
 
-    if (f->prepares_counted_in &&
-        (fd = open(f->prepares_counted_in, O_WRONLY | O_APPEND | O_CLOEXEC)) >= 0)
-    {
-        (void)!write(fd, "p", 1);
-        close(fd);
-    }
+    fixed_counted(f->prepares_counted_in);
     f->taken = 0;
     fixed_ready(f, 0);
     return 0;
@@ -163,9 +236,12 @@ fixed_free(struct fixed *f)
 {
     if (f->far_end >= 0)
         close(f->far_end);
+    if (f->second >= 0)
+        close(f->second);
     free(f->close_waits_for);
     free(f->hangs_up_when);
     free(f->prepares_counted_in);
+    free(f->refusals_counted_in);
     free(f);
 }
 
@@ -191,6 +267,18 @@ static const snd_pcm_ioplug_callback_t fixed_callback = {
     .prepare = fixed_prepare,
     .close = fixed_close,
     .poll_revents = fixed_poll_revents,
+};
+
+static const snd_pcm_ioplug_callback_t fixed_two_callback = {
+    .start = fixed_start,
+    .stop = fixed_stop,
+    .pointer = fixed_pointer,
+    .transfer = fixed_transfer,
+    .prepare = fixed_prepare,
+    .close = fixed_close,
+    .poll_descriptors_count = fixed_two_count,
+    .poll_descriptors = fixed_two_descriptors,
+    .poll_revents = fixed_two_revents,
 };
 
 static int
@@ -224,9 +312,10 @@ fixed_constrain(struct fixed *f, unsigned int rate, unsigned int period,
 SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
 {
     snd_config_iterator_t i, next;
-    long rate = 48000, period = 1024, periods = 8, quiet = 0;
+    long rate = 48000, period = 1024, periods = 8, quiet = 0, descriptors = 1;
     const char *close_waits_for = NULL, *busy_while = NULL;
     const char *hangs_up_when = NULL, *prepares_counted_in = NULL;
+    const char *refusals_counted_in = NULL;
     struct fixed *f;
     int ends[2];
     int err;
@@ -256,6 +345,10 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
             continue;
         if (!strcmp(id, "prepares_counted_in") && snd_config_get_string(n, &prepares_counted_in) == 0)
             continue;
+        if (!strcmp(id, "descriptors") && snd_config_get_integer(n, &descriptors) == 0)
+            continue;
+        if (!strcmp(id, "refusals_counted_in") && snd_config_get_string(n, &refusals_counted_in) == 0)
+            continue;
         SNDERR("shim_fixed: unknown or malformed field %s", id);
         return -EINVAL;
     }
@@ -265,6 +358,8 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
         return -EINVAL;
     if (quiet && hangs_up_when)
         return -EINVAL;
+    if (descriptors < 1 || descriptors > 2 || (descriptors == 2 && quiet))
+        return -EINVAL;
     if (busy_while && access(busy_while, F_OK) == 0)
         return -EBUSY;
 
@@ -272,21 +367,35 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
     if (!f)
         return -ENOMEM;
     f->far_end = -1;
+    f->second = -1;
     if ((close_waits_for && !(f->close_waits_for = strdup(close_waits_for))) ||
         (hangs_up_when && !(f->hangs_up_when = strdup(hangs_up_when))) ||
-        (prepares_counted_in && !(f->prepares_counted_in = strdup(prepares_counted_in))))
+        (prepares_counted_in && !(f->prepares_counted_in = strdup(prepares_counted_in))) ||
+        (refusals_counted_in && !(f->refusals_counted_in = strdup(refusals_counted_in))))
     {
         fixed_free(f);
         return -ENOMEM;
     }
     f->io.version = SND_PCM_IOPLUG_VERSION;
     f->io.name = "Test device held at one rate and one period";
-    f->io.callback = &fixed_callback;
+    f->io.callback = descriptors == 2 ? &fixed_two_callback : &fixed_callback;
     f->io.private_data = f;
     f->quiet = quiet != 0;
     /* Always ready to be written to, unless it is quiet until started. */
     if (f->quiet)
         f->io.poll_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    else if (descriptors == 2)
+    {
+        f->io.poll_fd = -1;
+        if (pipe(ends) == 0)
+        {
+            fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+            fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+            f->second = ends[0];
+            f->far_end = ends[1];
+            f->io.poll_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+        }
+    }
     else if (f->hangs_up_when)
     {
         f->io.poll_fd = -1;
@@ -301,7 +410,7 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
     }
     else
         f->io.poll_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
-    f->io.poll_events = (f->quiet || f->hangs_up_when) ? POLLIN : POLLOUT;
+    f->io.poll_events = (f->quiet || (f->hangs_up_when && descriptors == 1)) ? POLLIN : POLLOUT;
     if (f->io.poll_fd < 0)
     {
         err = -errno;

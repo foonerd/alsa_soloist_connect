@@ -191,9 +191,6 @@ pick_buffer(snd_pcm_t *pcm, snd_pcm_hw_params_t *hw, snd_pcm_uframes_t period,
 void
 shim_stream_set_output(pa_stream *s, int enable)
 {
-    pa_io_event_flags_t ev;
-    int i;
-
     if (!s || !s->ioe || s->out_enabled == enable)
         return;
     /*
@@ -202,44 +199,44 @@ shim_stream_set_output(pa_stream *s, int enable)
      * long as nothing is written: left in the poll set it turns the loop
      * without a pause.
      */
-    ev = enable ? s->ioe_events : PA_IO_EVENT_NULL;
-    for (i = 0; i < s->nioe; i++)
-        if (s->ioe[i])
-            s->c->api->io_enable(s->ioe[i], ev);
+    s->c->api->io_enable(s->ioe, enable ? s->ioe_events : PA_IO_EVENT_NULL);
     s->out_enabled = enable;
 }
 
 /*
  * Whether a descriptor of the device reports an error now. Each is polled
  * for nothing, where only an error is reported, and the device says what
- * that means, one descriptor at a time as the loop asks it.
+ * that means as the loop asks it: of all its descriptors at once, in its
+ * order, each with what the device asked it to be polled for.
  */
 static int
 stream_descriptor_error(pa_stream *s)
 {
-    struct pollfd *fds;
+    struct pollfd *asks, *looks;
+    unsigned short revents = 0;
     int nfds, k, bad = 0;
 
     nfds = snd_pcm_poll_descriptors_count(s->pcm);
     if (nfds <= 0)
         return 0;
-    fds = calloc((size_t)nfds, sizeof(*fds));
-    if (!fds)
+    asks = calloc((size_t)nfds * 2, sizeof(*asks));
+    if (!asks)
         return 0;
-    if (snd_pcm_poll_descriptors(s->pcm, fds, (unsigned int)nfds) == nfds) {
+    looks = asks + nfds;
+    if (snd_pcm_poll_descriptors(s->pcm, asks, (unsigned int)nfds) == nfds) {
         for (k = 0; k < nfds; k++)
-            fds[k].events = 0;
-        if (poll(fds, (nfds_t)nfds, 0) >= 0)
-            for (k = 0; k < nfds && !bad; k++) {
-                unsigned short revents = 0;
-
-                if (snd_pcm_poll_descriptors_revents(s->pcm, &fds[k], 1,
-                                                     &revents) == 0 &&
-                    (revents & ~(POLLOUT | POLLIN)))
-                    bad = 1;
-            }
+            looks[k].fd = asks[k].fd;
+        if (poll(looks, (nfds_t)nfds, 0) >= 0) {
+            for (k = 0; k < nfds; k++)
+                asks[k].revents = looks[k].revents;
+            if (snd_pcm_poll_descriptors_revents(s->pcm, asks,
+                                                 (unsigned int)nfds,
+                                                 &revents) == 0 &&
+                (revents & ~(POLLOUT | POLLIN)))
+                bad = 1;
+        }
     }
-    free(fds);
+    free(asks);
     return bad;
 }
 
@@ -921,25 +918,35 @@ stream_open_pcm(pa_stream *s)
     if (snd_pcm_prepare(s->pcm) < 0)
         goto fail;
 
+    /*
+     * The descriptors of the device, all of them and in its order, are one
+     * event of the loop: what they report is asked of the device for all
+     * of them at once. Output on is the events they ask for between them.
+     */
     nfds = snd_pcm_poll_descriptors_count(s->pcm);
-    fds = calloc((size_t)nfds, sizeof(*fds));
-    s->ioe = calloc((size_t)nfds, sizeof(*s->ioe));
-    s->nioe = nfds;
-    snd_pcm_poll_descriptors(s->pcm, fds, nfds);
+    if (nfds < 0)
+        nfds = 0;
+    fds = calloc((size_t)nfds + 1, sizeof(*fds));
+    why = "out of memory";
+    if (!fds)
+        goto fail;
+    nfds = snd_pcm_poll_descriptors(s->pcm, fds, (unsigned int)nfds);
+    if (nfds < 0)
+        nfds = 0;
+    s->ioe_events = PA_IO_EVENT_NULL;
     for (k = 0; k < nfds; k++) {
-        pa_io_event_flags_t ev = 0;
-
         if (fds[k].events & POLLIN)
-            ev |= PA_IO_EVENT_INPUT;
+            s->ioe_events |= PA_IO_EVENT_INPUT;
         if (fds[k].events & POLLOUT)
-            ev |= PA_IO_EVENT_OUTPUT;
-        s->ioe[k] = s->c->api->io_new(s->c->api, fds[k].fd, ev, io_cb, s);
-        s->ioe[k]->pcm = s->pcm;
-        s->ioe_events = ev;
+            s->ioe_events |= PA_IO_EVENT_OUTPUT;
     }
+    s->ioe = shim_io_new_pcm(s->c->api, s->pcm, fds, nfds, s->ioe_events,
+                             io_cb, s);
+    free(fds);
+    if (!s->ioe)
+        goto fail;
     s->out_enabled = 1;
     s->pcm_started = 0;
-    free(fds);
     if (s->ss.rate)
         s->configured_sink_usec =
             (pa_usec_t)((uint64_t)buffer * 1000000ULL / s->ss.rate);
@@ -976,16 +983,10 @@ fail:
 static void
 stream_detach_io(pa_stream *s)
 {
-    int i;
-
     if (!s->ioe)
         return;
-    for (i = 0; i < s->nioe; i++)
-        if (s->ioe[i])
-            s->c->api->io_free(s->ioe[i]);
-    free(s->ioe);
+    s->c->api->io_free(s->ioe);
     s->ioe = NULL;
-    s->nioe = 0;
     s->out_enabled = 0;
 }
 

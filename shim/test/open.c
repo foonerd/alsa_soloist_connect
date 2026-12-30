@@ -1712,6 +1712,133 @@ descriptor_hung_up(pa_threaded_mainloop *mainloop, pa_context *context)
 }
 
 /*
+ * A device with two descriptors. ALSA has a caller ask what the descriptors
+ * of a device report with all of them at once, in the device's order, each
+ * with what the device asked it to be polled for, and this device refuses
+ * to be asked any other way. It plays, while it is polled for room and
+ * after it has been polled for nothing; and when its second descriptor
+ * hangs up, with nothing to play, it is found dead as a device is whose
+ * only descriptor hangs up. Called with the loop running.
+ */
+static void
+two_descriptors(pa_threaded_mainloop *mainloop, pa_context *context)
+{
+    static const int16_t samples[2 * 8192];
+    const struct timespec settle = {0, 100 * 1000 * 1000};
+    const struct timespec watch = {0, 500 * 1000 * 1000};
+    const struct timespec step = {0, 20 * 1000 * 1000};
+    char hang[] = "/tmp/shim-open-test-XXXXXX";
+    char count[] = "/tmp/shim-open-test-XXXXXX";
+    char refused[] = "/tmp/shim-open-test-XXXXXX";
+    char text[600];
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
+    pa_stream *stream;
+    const char *said;
+    double wall, processor;
+    size_t left;
+    long before;
+    int fd, state = -1, healthy, waited, deaths, written;
+
+    fd = mkstemp(hang);
+    check("two descriptors: the name of the file is made", fd >= 0, 1);
+    if (fd < 0)
+        return;
+    close(fd);
+    check("two descriptors: the file is not there at the start", unlink(hang), 0);
+    fd = mkstemp(count);
+    check("two descriptors: the file for the count of prepares is made", fd >= 0, 1);
+    if (fd < 0)
+        return;
+    close(fd);
+    fd = mkstemp(refused);
+    check("two descriptors: the file for the count of refusals is made", fd >= 0, 1);
+    if (fd < 0)
+        return;
+    close(fd);
+    snprintf(text, sizeof(text),
+             "pcm.two48 { type shim_fixed  rate 48000  period 1024  periods 8  descriptors 2"
+             "  hangs_up_when \"%s\"  prepares_counted_in \"%s\"  refusals_counted_in \"%s\" }\n",
+             hang, count, refused);
+    check("two descriptors: the device is added", add_config(text), 0);
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:two48", 1);
+
+    pa_threaded_mainloop_lock(mainloop);
+    stream = pa_stream_new(context, "two descriptors", &spec, NULL);
+    check("two descriptors: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    check("two descriptors: the device is open", stream->pcm != NULL, 1);
+    check("two descriptors: it has two", stream->pcm ? snd_pcm_poll_descriptors_count(stream->pcm) : -1, 2);
+    pa_threaded_mainloop_unlock(mainloop);
+
+    /* Twice: the device is polled for room from its open on, and after
+     * the first lot it is polled for nothing until there is more. */
+    for (written = 0; written < 2; written++)
+    {
+        pa_threaded_mainloop_lock(mainloop);
+        check("two descriptors: write", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+        pa_threaded_mainloop_unlock(mainloop);
+        left = taken_by_the_device(mainloop, stream, &state);
+        check(written ? "two descriptors: polled for nothing and then for room again, the device took what was written"
+                      : "two descriptors: the device took what was written",
+              left, 0);
+        check(written ? "two descriptors: the device still runs" : "two descriptors: the device runs",
+              state, SND_PCM_STATE_RUNNING);
+        nanosleep(&settle, NULL);
+    }
+    check("two descriptors: playing, the device was asked with both each time", bytes_in(refused), 0);
+
+    /* The second descriptor hangs up. Nothing is there to play, so the
+     * device is polled for nothing, where only an error is reported. */
+    said_begin();
+    fd = open(hang, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    check("two descriptors: the file appears", fd >= 0, 1);
+    if (fd >= 0)
+        close(fd);
+    wall = clock_ms(CLOCK_MONOTONIC);
+    processor = clock_ms(CLOCK_PROCESS_CPUTIME_ID);
+    nanosleep(&watch, NULL);
+    wall = clock_ms(CLOCK_MONOTONIC) - wall;
+    processor = clock_ms(CLOCK_PROCESS_CPUTIME_ID) - processor;
+    said = said_end();
+    deaths = lines_with(said, "pcm dead, reopen scheduled");
+    printf("two descriptors: %d devices found dead and %.0f ms of processor time in %.0f ms with the second hung up\n",
+           deaths, processor, wall);
+    check("two descriptors: the second hung up, the loop does not turn on it", processor * 2 < wall, 1);
+    check("two descriptors: the second hung up, the device is found dead, opened again and dies again", deaths >= 2, 1);
+    check("two descriptors: the second hung up, a device that dies at once is opened less and less often", deaths <= 5, 1);
+    check("two descriptors: the error was looked for after the prepare",
+          lines_with(said, "descriptor still in error") >= 1, 1);
+
+    /* The far end is back: a device opened from now on is whole. */
+    check("two descriptors: the file is removed", unlink(hang), 0);
+    for (waited = 0, healthy = 0; !healthy && waited < 3000; waited += 20)
+    {
+        nanosleep(&step, NULL);
+        before = bytes_in(count);
+        nanosleep(&step, NULL);
+        pa_threaded_mainloop_lock(mainloop);
+        healthy = stream->pcm != NULL && bytes_in(count) == before;
+        pa_threaded_mainloop_unlock(mainloop);
+    }
+    check("two descriptors: with the far end back the stream has a device that is left in peace", healthy, 1);
+    pa_threaded_mainloop_lock(mainloop);
+    check("two descriptors: write with the far end back", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    pa_threaded_mainloop_unlock(mainloop);
+    left = taken_by_the_device(mainloop, stream, &state);
+    check("two descriptors: with the far end back the device took what was written", left, 0);
+    check("two descriptors: with the far end back the device runs", state, SND_PCM_STATE_RUNNING);
+    check("two descriptors: the device was asked with both each time, to the end", bytes_in(refused), 0);
+
+    pa_threaded_mainloop_lock(mainloop);
+    check("two descriptors: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    pa_threaded_mainloop_unlock(mainloop);
+    closes_done();
+    unlink(count);
+    unlink(refused);
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
+}
+
+/*
  * The library holds the card and has nothing to do: the stream is told to
  * play and nothing is written, so the device does not wake the loop. The
  * hand-over file appears and the client makes no call. The library gives
@@ -1788,6 +1915,7 @@ idle_hand_over(pa_threaded_mainloop *mainloop, pa_context *context)
     paused_on_a_stopped_device(mainloop, context, path);
     first_write(mainloop, context, path);
     descriptor_hung_up(mainloop, context);
+    two_descriptors(mainloop, context);
 
     pa_threaded_mainloop_stop(mainloop);
     closes_done();

@@ -497,6 +497,11 @@ rely on is the same for both.
 - The open format is the client format at the client rate. Exact rate or
   the open fails. A `plug` in the device string is the converter; this
   library does not pick S16 or S32 and does not `set_rate_near`.
+- A device is waited on through every descriptor it gives, and is asked
+  what they report as ALSA has a caller ask: with all of them at once, in
+  the device's order, each with what the device asked it to be polled
+  for. A kernel card, `dmix` and `plug` over them give one descriptor; a
+  plug-in may give more, and it is read the same way.
 - A device that has not started is not waited for. After an open, and
   after a recovery that prepared the device, what the library holds is
   written on the loop's next turn, whether or not the device's descriptor
@@ -833,7 +838,11 @@ descriptor hangs up while its prepare succeeds, before it has started
 and while it runs: the loop does not turn on it, the device is not
 prepared at every turn, the devices that are opened in that time and die
 at once are opened less and less often, and the stream has a device that
-plays once the far end is back.
+plays once the far end is back; and a device with two descriptors that
+refuses to say what they report unless it is asked with both, in its
+order, each with what it asked for: it plays, polled for room and again
+after it was polled for nothing, and when its second descriptor hangs up
+it is found dead and opened again as the device with one is.
 
 CI runs them in the same container on every push, and once more under
 the address sanitizer, which stops a test at the first use of memory
