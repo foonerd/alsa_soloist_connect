@@ -893,6 +893,7 @@ stream_detach_io(pa_stream *s)
 static void
 stream_close_pcm(pa_stream *s, int keep_position)
 {
+    s->reopen_due = 0;
     stream_unwatch_yield(s);
     stream_cancel_underflow(s);
     s->underflow_sent = 0;
@@ -1057,10 +1058,12 @@ static void
 reopen_defer(pa_mainloop_api *a, pa_defer_event *e, void *userdata)
 {
     pa_stream *s = userdata;
+    int due = s->reopen_due;
 
     a->defer_free(e);
     s->reopen_pending = 0;
-    if (s->ref > 1 && s->state == PA_STREAM_READY)
+    s->reopen_due = 0;
+    if (due && s->ref > 1 && s->state == PA_STREAM_READY)
         stream_reopen_pcm(s);
     pa_stream_unref(s);
 }
@@ -1075,15 +1078,28 @@ reopen_never_ran(void *userdata)
     pa_stream *s = userdata;
 
     s->reopen_pending = 0;
+    s->reopen_due = 0;
     pa_stream_unref(s);
 }
 
+/*
+ * The device is dead, and the loop's next turn takes it away. That call is
+ * for the device the stream has now. When this device leaves the stream
+ * another way before the call comes, at a hand-over or a disconnect, the
+ * call has nothing left to do: it sets no timer for a stream the hand-over
+ * left without one, and it does not close a device the stream was given
+ * since. A device that dies while a call is on its way is taken by that
+ * call; no second one is asked for.
+ */
 static void
 stream_schedule_reopen(pa_stream *s)
 {
-    if (!s || s->reopen_pending || !s->c || !s->c->api || !s->c->api->defer_new)
+    if (!s || !s->c || !s->c->api || !s->c->api->defer_new)
         return;
     if (s->state != PA_STREAM_READY)
+        return;
+    s->reopen_due = 1;
+    if (s->reopen_pending)
         return;
     s->reopen_pending = 1;
     s->ref++;

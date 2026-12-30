@@ -155,6 +155,10 @@ struct pa_stream {
     int close_wait_logged;
     int open_fail_said;
     int reopen_pending;
+    /* The call that takes a dead device away is for the device the stream
+     * had when it was asked for. Set when a device is found dead; cleared
+     * when that device leaves the stream another way. */
+    int reopen_due;
     int reopen_wait;
     int pcm_started;
     int first_write_pending;

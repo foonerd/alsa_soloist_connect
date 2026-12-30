@@ -940,7 +940,7 @@ dead_device_cases(pa_context *context)
     pa_threaded_mainloop *loop;
     pa_context *own;
     pa_stream *stream;
-    unsigned closes;
+    unsigned closes, opens;
 
     /* No hand-over: closed, with a timer that opens it; all is kept. */
     stream = dead_device_stream(context, "dead device, no hand-over");
@@ -1029,6 +1029,88 @@ dead_device_cases(pa_context *context)
     check("handed over first: the timer is left", wait_set(stream), 50);
     check("handed over first: what the client wrote is left", ring_readable(stream->rb), (size_t)one);
     check("handed over first: it is not a reopen that is waited for", stream->reopen_wait, 0);
+    dead_device_end(stream);
+
+    /* The card was handed over before the deferred call came, and the file
+     * is gone again when it comes. The device the call was for went with
+     * the hand-over: the call has nothing to take away and nothing to open
+     * again, and the stream stays as the hand-over left it. A stream that
+     * played is given the card at the client's next write. */
+    stream = dead_device_stream(context, "dead device, handed over first, the file gone");
+    device_dies(context, stream);
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    shim_stream_update_timing(stream);
+    closes_done();
+    check("handed over first, the file gone: the device is closed", stream->pcm != NULL, 0);
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    opens = open_calls;
+    run_reopen(context, stream);
+    check("handed over first, the file gone: it is not a reopen that is waited for", stream->reopen_wait, 0);
+    check("handed over first, the file gone: no timer before the client writes", stream->acquire_ev != NULL, 0);
+    check("handed over first, the file gone: write", pa_stream_write(stream, dead_piece, sizeof(dead_piece), NULL, 0, PA_SEEK_RELATIVE), 0);
+    check("handed over first, the file gone: the write is the try", open_calls - opens, 1);
+    dead_device_end(stream);
+
+    /* The same for a paused stream: nothing opens the card until the client
+     * tells the stream to play. */
+    stream = dead_device_stream(context, "dead device, paused, handed over first, the file gone");
+    run_operation(stream, cork_run, 1);
+    device_dies(context, stream);
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    shim_stream_update_timing(stream);
+    closes_done();
+    check("paused, handed over first, the file gone: the device is closed", stream->pcm != NULL, 0);
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    opens = open_calls;
+    run_reopen(context, stream);
+    check("paused, handed over first, the file gone: it is not a reopen that is waited for", stream->reopen_wait, 0);
+    check("paused, handed over first, the file gone: no timer", stream->acquire_ev != NULL, 0);
+    if (stream->acquire_ev)
+        acquire_retry(context->api, stream->acquire_ev, NULL, stream);
+    check("paused, handed over first, the file gone: no open is tried while the stream is paused", open_calls - opens, 0);
+    run_operation(stream, cork_run, 0);
+    check("paused, handed over first, the file gone: told to play, the open is tried at once", open_calls - opens, 1);
+    dead_device_end(stream);
+
+    /* The stream has a device again when the deferred call comes: handed
+     * over, the file gone, and the card opened anew. The call was for the
+     * device that died, and it leaves the new one alone. */
+    stream = dead_device_stream(context, "dead device, handed over first, opened anew");
+    device_dies(context, stream);
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    shim_stream_update_timing(stream);
+    closes_done();
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    stream->pcm = (snd_pcm_t *)&pcm_token;
+    closes = close_calls;
+    run_reopen(context, stream);
+    closes_done();
+    check("opened anew: the new device is still the stream's", stream->pcm != NULL, 1);
+    check("opened anew: no device is closed", close_calls - closes, 0);
+    check("opened anew: it is not a reopen that is waited for", stream->reopen_wait, 0);
+    dead_device_end(stream);
+
+    /* The new device dies as well before the deferred call came. One call
+     * is on its way already and no second is asked for: the one that comes
+     * takes the device that is dead now. */
+    stream = dead_device_stream(context, "dead device, handed over first, opened anew, dead again");
+    device_dies(context, stream);
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    shim_stream_update_timing(stream);
+    closes_done();
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    stream->pcm = (snd_pcm_t *)&pcm_token;
+    stream->io_buf_bytes = sizeof(dead_piece);
+    stream->io_buf = calloc(1, sizeof(dead_piece));
+    check("dead again: write", pa_stream_write(stream, dead_piece, sizeof(dead_piece), NULL, 0, PA_SEEK_RELATIVE), 0);
+    pcm_avail = -EIO;
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    pcm_avail = 0;
+    check("dead again: the one call is still on its way", stream->reopen_pending, 1);
+    run_reopen(context, stream);
+    check("dead again: the device is closed", stream->pcm != NULL, 0);
+    check("dead again: the stream waits for its reopen", stream->reopen_wait, 1);
+    check("dead again: the timer that opens it is set", wait_set(stream), 50);
     dead_device_end(stream);
 
     /* The loop is freed before it made the deferred call: the client

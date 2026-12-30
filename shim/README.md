@@ -686,7 +686,10 @@ an audio device:
 - a device that dies (closed, and opened again by the stream's timer
   with what the library held kept; given up as at every hand-over when
   the hand-over file is there, also when the file goes in that moment,
-  for a paused stream, and when the card was handed over first; closed
+  for a paused stream, and when the card was handed over first; after
+  such a hand-over the call that was to take the dead device away sets
+  no timer, opens no card for a paused stream and leaves alone a device
+  the stream was given since, unless that one has died as well; closed
   with the loop when the loop is freed before it took the device away);
 - operations that still wait when their stream or context goes (a cork,
   a flush, a timing update and the calls on the context each hold what
