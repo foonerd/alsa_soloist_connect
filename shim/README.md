@@ -444,7 +444,7 @@ Every line the library can print:
 | `ring dry, pcm STATE delay=D wait=Wms` | Soloist stopped supplying audio; the card still holds `D` frames (`-1`: it would not say); the library looks again in `W` ms |
 | `underflow after N ms, pcm STATE delay=D` | the dry spell was real; Soloist has been told, once, `N` ms after the ring ran dry |
 | `poll error, pcm XRUN` | the card underran; recovered with one prepare, position held |
-| `avail ERR` / `writei ERR, avail=N` | an ALSA error on the I/O path; recovered with one prepare |
+| `avail ERR` / `writei ERR, avail=N` | an ALSA error on the I/O path; recovered with one prepare. `avail Broken pipe` is the card found run dry, and nothing is wrong: it is written at the end of a playlist, with the `underflow` line, and when a stream that was emptied (a seek, a track change) stayed paused for longer than the card holds audio and is then told to play. The card is prepared and the next audio plays |
 | `pcm prepared, its descriptor still in error` | the prepare succeeded and the card's descriptor reports an error all the same: the far end of the device has gone. The handle is dead; `pcm dead, reopen scheduled` follows |
 | `pcm prepare failed` / `pcm dead, reopen scheduled` | the handle is dead; closed and reopened away from the I/O thread. If the hand-over file is there at that moment, `pcm close handed off keep=1` stands in the place of `pcm dead, reopen scheduled`: the dead handle is given up as at any hand-over, see [Sharing the card](#sharing-the-card-with-another-player) |
 | `pcm close handed off keep=1` | the card was released on request, position held; `keep=0` on disconnect |
@@ -723,9 +723,12 @@ an audio device:
   loop's next turn, once for each turn, until it runs, and a device that
   runs is waited for; a recovery asks for that turn itself, with no call
   of the client; a stream flushed or paused before that turn is left
-  alone; one told to play with nothing to give is found dry; a stream
-  the client has let go of is not written for, and a write the loop
-  never made lets go when the loop is freed);
+  alone; one told to play with nothing to give is found dry; a card
+  that ran dry under a stream that was emptied and left paused is
+  prepared once when the stream is told to play, kept, and written to on
+  the loop's next turn, with no underflow told; a stream the client has
+  let go of is not written for, and a write the loop never made lets go
+  when the loop is freed);
 - the positions the client is told (the layout a client built with a
   64-bit time reads; 0 for the write and the read position while the
   hand-over file keeps the stream off the device, corked or told to

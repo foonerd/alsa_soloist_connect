@@ -73,6 +73,10 @@ __wrap_snd_pcm_state(snd_pcm_t *pcm)
     return pcm_state;
 }
 
+/* The room a device that ran dry has again once it is prepared; below zero
+ * a prepare leaves what the device says of its room as the test set it. */
+static snd_pcm_sframes_t avail_after_prepare = -1;
+
 int __wrap_snd_pcm_prepare(snd_pcm_t *pcm)
 {
     (void)pcm;
@@ -80,6 +84,8 @@ int __wrap_snd_pcm_prepare(snd_pcm_t *pcm)
     pcm_state = SND_PCM_STATE_PREPARED;
     pcm_delay = 0;
     delay_error = 0;
+    if (avail_after_prepare >= 0)
+        pcm_avail = avail_after_prepare;
     return 0;
 }
 
@@ -1700,7 +1706,7 @@ first_write_cases(pa_context *context)
     pa_threaded_mainloop *loop;
     pa_context *own;
     pa_stream *stream;
-    unsigned frames, closes;
+    unsigned frames, closes, prepares, told;
     int tick[2];
 
     /* The stream of every case here: a piece was written and the device
@@ -1873,6 +1879,64 @@ first_write_cases(pa_context *context)
     closes_done();
     check("let go before the turn: nothing is written", writei_frames - frames, 0);
     check("let go before the turn: the device is closed", close_calls - closes, 1);
+    close(tick[0]);
+    close(tick[1]);
+
+    /* The stream is paused and emptied, as Soloist does before the next
+     * track, and stays paused for longer than the device holds audio. An
+     * emptied stream has nothing for the device and does not have it
+     * polled: the device plays out what it holds and stops. Told to play,
+     * the stream finds it run dry. That is a device to recover and not one
+     * to replace: it is prepared, once, and kept, the client is told of no
+     * underflow, and the fill goes out on the loop's next turn. */
+    keep_begin(context);
+    stream = playing_stream(context, "run dry under an emptied pause");
+    keep_end(context);
+    pa_stream_set_underflow_callback(stream, underflow, NULL);
+    check("emptied pause: pipe", pipe(tick), 0);
+    stream->ioe = calloc(1, sizeof(*stream->ioe));
+    stream->nioe = 1;
+    stream->ioe[0] = context->api->io_new(context->api, tick[0], PA_IO_EVENT_INPUT, io_cb, stream);
+    stream->ioe[0]->pcm = stream->pcm;
+    stream->ioe_events = PA_IO_EVENT_INPUT;
+    stream->out_enabled = 1;
+    pcm_avail = 1024;
+    run_deferred(context);
+    stream->pcm_started = 1;
+    run_operation(stream, cork_run, 1);
+    check("emptied pause: paused, the device that runs stays polled", stream->ioe[0]->events, PA_IO_EVENT_INPUT);
+    run_operation(stream, flush_run, 0);
+    check("emptied pause: emptied, the device is not polled", stream->ioe[0]->events, PA_IO_EVENT_NULL);
+    pcm_state = SND_PCM_STATE_XRUN;
+    pcm_avail = -EPIPE;
+    delay_error = -EPIPE;
+    avail_after_prepare = 1024;
+    frames = writei_frames;
+    prepares = prepare_calls;
+    told = underflows;
+    check("emptied pause: the fill", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    check("emptied pause: the fill gives the device nothing", writei_frames - frames, 0);
+    check("emptied pause: the fill prepares nothing", prepare_calls - prepares, 0);
+    keep_begin(context);
+    run_operation(stream, cork_run, 0);
+    check("run dry: told to play, the device is polled again", stream->ioe[0]->events, PA_IO_EVENT_INPUT);
+    io_cb(context->api, stream->ioe[0], tick[0], PA_IO_EVENT_OUTPUT, stream);
+    keep_end(context);
+    check("run dry: the device is prepared, once", prepare_calls - prepares, 1);
+    check("run dry: the device is kept", stream->pcm != NULL, 1);
+    check("run dry: no call to take it away is left", stream->reopen_pending, 0);
+    check("run dry: it is not taken for a device a prepare leaves dead", stream->drop_unsafe, 0);
+    check("run dry: nothing is written before the loop's turn", writei_frames - frames, 0);
+    check("run dry: the recovery leaves a call for the loop", deferred_cb == first_write_defer, 1);
+    run_deferred(context);
+    check("run dry: the loop's turn writes the fill to the device", writei_frames - frames, 1024);
+    check("run dry: the client is told of no underflow", underflows - told, 0);
+    avail_after_prepare = -1;
+    pcm_state = SND_PCM_STATE_RUNNING;
+    pcm_avail = 1024;
+    check("run dry: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
     close(tick[0]);
     close(tick[1]);
 
