@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Soloist writes 8–32 KiB even when writable_size is smaller. The ring
@@ -645,6 +646,25 @@ stream_close_holds(pa_stream *s)
 }
 
 /*
+ * Waits until no close is on its way, for at most ms milliseconds, and says
+ * whether that came. A close is made on a thread of its own because it may
+ * not return; one that does returns within a few milliseconds.
+ */
+static int
+stream_closes_returned(unsigned ms)
+{
+    const struct timespec step = {0, 1000 * 1000};
+    unsigned waited;
+
+    for (waited = 0; pcm_closes_in_flight; waited++) {
+        if (waited >= ms)
+            return 0;
+        nanosleep(&step, NULL);
+    }
+    return 1;
+}
+
+/*
  * A failed open is said once. The open is tried again for as long as the
  * stream wants to play, and it fails each time for the same reason: said
  * at every try, the line fills the log of a player that is left on.
@@ -1155,6 +1175,35 @@ stream_schedule_reopen(pa_stream *s)
 }
 
 /*
+ * The try a paused stream without a device makes when it is emptied.
+ *
+ * The stream is filled next, and what the client is told while it fills
+ * goes by what the last try found: a card that another program holds is
+ * told as 0 for both positions, and a client that is told the count first
+ * and 0 later does not take it for a hand-over. So the try is made before
+ * the flush returns, and a dead device that is being replaced does not put
+ * it off. The close of that device is waited for, for the moment a close
+ * takes, because no card is opened while one is on its way; with the close
+ * back, the wait for the timer that was to open the card again is over and
+ * the try is made here. A close that stays away longer is not waited for:
+ * the try is refused as every try is in that time, and a timer that is set
+ * stands and does the trying.
+ */
+static void
+stream_try_at_flush(pa_stream *s)
+{
+    if (stream_closes_returned(50) && s->reopen_wait) {
+        if (s->acquire_ev && s->c->api->time_free) {
+            s->c->api->time_free(s->acquire_ev);
+            s->acquire_ev = NULL;
+        }
+        s->reopen_wait = 0;
+        stream_reset_acquire(s);
+    }
+    (void)shim_stream_acquire(s);
+}
+
+/*
  * A device that has not started is taken as ready once, on the loop's next
  * turn, whether or not it has said so.
  *
@@ -1578,6 +1627,7 @@ flush_run(pa_operation *op)
 {
     pa_stream *s = op->s;
     snd_pcm_sframes_t av = 0;
+    int dead = 0;
 
     if (s->rb)
         ring_drop(s->rb, ring_readable(s->rb));
@@ -1591,28 +1641,51 @@ flush_run(pa_operation *op)
      * handle still kills volumioOutput on a second seek. Committed
      * ALSA audio plays out to the buffer bound.
      */
+    /*
+     * A device is dead that answers with an error, that a prepare once
+     * left dead on this stream, or that the I/O path found dead and whose
+     * call to take it away is still on its way.
+     */
     if (s->pcm) {
         av = snd_pcm_avail(s->pcm);
-        if (s->drop_unsafe ||
-            (av < 0 && av != -EAGAIN && av != -EBADFD))
-            stream_schedule_reopen(s);
+        dead = s->reopen_due || s->drop_unsafe ||
+               (av < 0 && av != -EAGAIN && av != -EBADFD);
     }
     shim_log("flush ring pcm=%d drop_unsafe=%d avail=%ld\n",
              s->pcm != NULL, s->drop_unsafe, (long)av);
-    /*
-     * A paused stream that is flushed is filled again next: it is how a
-     * client starts the next track on a stream it keeps. Without a device,
-     * and with a hand-over file named and not there, the card is tried
-     * here, once, as at the corked connect and for the same reason: what
-     * the client is told while it fills the stream goes by whether another
-     * program holds the card, and the last try can be as old as the
-     * stream. A card that is free is kept, open and not started, until the
-     * stream is told to play. A stream that waits to play is not tried
-     * here: its timer does the trying.
-     */
-    if (!s->want_running && !s->pcm && shim_yield_path_set() &&
-        !shim_yield_requested())
-        (void)shim_stream_acquire(s);
+    if (s->want_running) {
+        /*
+         * A stream that plays: the loop's next turn takes a dead device
+         * away, and the stream's timer does the trying.
+         */
+        if (dead)
+            stream_schedule_reopen(s);
+    } else {
+        /*
+         * A paused stream that is flushed is filled again next: it is how
+         * a client starts the next track on a stream it keeps. A dead
+         * device is taken away here and not on the loop's next turn; a
+         * call for it that is on its way has nothing left to do. Without
+         * a device the card is tried here, once, as at the corked connect
+         * and for the same reason: what the client is told while it fills
+         * the stream goes by whether another program holds the card, and
+         * the last try can be as old as the stream. It is tried when a
+         * hand-over file is named, which is when the telling goes by it,
+         * and when a dead device is being replaced. A card that is free
+         * is kept, open and not started, until the stream is told to
+         * play. While the hand-over file is there nothing is tried, and
+         * a stream that is no longer connected is given no card and
+         * waits for none.
+         */
+        if (dead) {
+            s->reopen_due = 0;
+            stream_reopen_pcm(s);
+        }
+        if (s->state == PA_STREAM_READY && !s->pcm &&
+            !shim_yield_requested() &&
+            (s->reopen_wait || shim_yield_path_set()))
+            stream_try_at_flush(s);
+    }
     shim_stream_set_output(s, 0);
     if (op->cb)
         ((pa_stream_success_cb_t)op->cb)(s, 1, op->userdata);

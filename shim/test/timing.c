@@ -76,11 +76,15 @@ __wrap_snd_pcm_state(snd_pcm_t *pcm)
 /* The room a device that ran dry has again once it is prepared; below zero
  * a prepare leaves what the device says of its room as the test set it. */
 static snd_pcm_sframes_t avail_after_prepare = -1;
+/* A prepare fails with the error the test sets. */
+static int prepare_error;
 
 int __wrap_snd_pcm_prepare(snd_pcm_t *pcm)
 {
     (void)pcm;
     prepare_calls++;
+    if (prepare_error)
+        return prepare_error;
     pcm_state = SND_PCM_STATE_PREPARED;
     pcm_delay = 0;
     delay_error = 0;
@@ -123,10 +127,24 @@ int __wrap_snd_pcm_drop(snd_pcm_t *pcm)
 }
 
 static unsigned close_calls;
+/* A close does not return for as long as the test holds it, and takes
+ * the milliseconds the test gives it. */
+static int close_held;
+static int close_slow_ms;
 
 int __wrap_snd_pcm_close(snd_pcm_t *pcm)
 {
+    int slow = __sync_fetch_and_add(&close_slow_ms, 0);
+
     (void)pcm;
+    if (slow)
+    {
+        struct timespec takes = {0, slow * 1000L * 1000L};
+
+        nanosleep(&takes, NULL);
+    }
+    while (__sync_fetch_and_add(&close_held, 0))
+        sched_yield();
     __sync_fetch_and_add(&close_calls, 1);
     return 0;
 }
@@ -1017,6 +1035,12 @@ run_reopen(pa_context *context, pa_stream *stream)
     check("dead device: the deferred call lets the stream go", stream->ref, refs - 1);
 }
 
+/* Defined further down, with the cases that first needed them. */
+static void keep_begin(pa_context *context);
+static void keep_end(pa_context *context);
+static void run_deferred(pa_context *context);
+static void timer_due(pa_context *context, pa_stream *stream);
+
 static void
 dead_device_end(pa_stream *stream)
 {
@@ -1045,6 +1069,8 @@ dead_device_cases(pa_context *context)
     pa_context *own;
     pa_stream *stream;
     unsigned closes, opens;
+    struct timeval before, after;
+    long waited;
 
     /* No hand-over: closed, with a timer that opens it; all is kept. */
     stream = dead_device_stream(context, "dead device, no hand-over");
@@ -1215,6 +1241,184 @@ dead_device_cases(pa_context *context)
     check("dead again: the device is closed", stream->pcm != NULL, 0);
     check("dead again: the stream waits for its reopen", stream->reopen_wait, 1);
     check("dead again: the timer that opens it is set", wait_set(stream), 50);
+    dead_device_end(stream);
+
+    /* A paused stream is emptied and its device is found in error. The
+     * stream is filled next, so the device is not left for the loop's next
+     * turn and a timer: it is taken away at the flush, its close is waited
+     * for, and the card is tried there, once, as at every flush of a paused
+     * stream that has no device. */
+    stream = dead_device_stream(context, "in error at the flush");
+    run_operation(stream, cork_run, 1);
+    opens = open_calls;
+    closes = close_calls;
+    pcm_avail = -EIO;
+    keep_begin(context);
+    run_operation(stream, flush_run, 0);
+    keep_end(context);
+    pcm_avail = 0;
+    check("in error at the flush: nothing is left for the loop's next turn", deferred_cb == NULL, 1);
+    run_deferred(context);
+    closes_done();
+    check("in error at the flush: the device is taken away", stream->pcm != NULL, 0);
+    check("in error at the flush: it is closed", close_calls - closes, 1);
+    check("in error at the flush: the card is tried, once", open_calls - opens, 1);
+    check("in error at the flush: the stream does not wait for a timer to try it", stream->reopen_wait, 0);
+    check("in error at the flush: no timer is left", stream->acquire_ev != NULL, 0);
+    /* The try failed, the stream is paused: nothing tries the card until
+     * the client tells the stream to play. */
+    timer_due(context, stream);
+    check("in error at the flush: paused, no timer tries the card again", open_calls - opens, 1);
+    run_operation(stream, cork_run, 0);
+    check("in error at the flush: told to play, the card is tried", open_calls - opens, 2);
+    dead_device_end(stream);
+
+    /* The close of the device that was taken away does not return in the
+     * time the flush gives it: the flush goes on without a try, and the
+     * stream's timer tries the card, as after any death of a device. */
+    stream = dead_device_stream(context, "in error at the flush, the close stays");
+    run_operation(stream, cork_run, 1);
+    opens = open_calls;
+    __sync_fetch_and_add(&close_held, 1);
+    pcm_avail = -EIO;
+    gettimeofday(&before, NULL);
+    keep_begin(context);
+    run_operation(stream, flush_run, 0);
+    keep_end(context);
+    gettimeofday(&after, NULL);
+    pcm_avail = 0;
+    run_deferred(context);
+    waited = (after.tv_sec - before.tv_sec) * 1000L + (after.tv_usec - before.tv_usec) / 1000L;
+    check("the close stays: the flush waited for it", waited >= 50, 1);
+    check("the close stays: and no longer than a moment", waited < 2000, 1);
+    check("the close stays: the device is taken away", stream->pcm != NULL, 0);
+    check("the close stays: the flush does not try the card", open_calls - opens, 0);
+    check("the close stays: the stream waits for its timer", stream->reopen_wait, 1);
+    check("the close stays: the timer is set, 50 ms", wait_set(stream), 50);
+    __sync_fetch_and_sub(&close_held, 1);
+    timer_due(context, stream);
+    check("the close stays: once it is back the timer is the try", open_calls - opens, 1);
+    dead_device_end(stream);
+
+    /* The client disconnects the paused stream, and the flush it asked
+     * for runs after that, while the close of the device is on its way. A
+     * stream that is no longer connected is given no card: its flush
+     * waits for no close and tries nothing. */
+    stream = dead_device_stream(context, "flushed after the disconnect");
+    run_operation(stream, cork_run, 1);
+    opens = open_calls;
+    __sync_fetch_and_add(&close_held, 1);
+    check("after the disconnect: disconnect", pa_stream_disconnect(stream), 0);
+    gettimeofday(&before, NULL);
+    run_operation(stream, flush_run, 0);
+    gettimeofday(&after, NULL);
+    __sync_fetch_and_sub(&close_held, 1);
+    waited = (after.tv_sec - before.tv_sec) * 1000L + (after.tv_usec - before.tv_usec) / 1000L;
+    check("after the disconnect: the flush does not wait for the close", waited < 50, 1);
+    check("after the disconnect: the card is not tried", open_calls - opens, 0);
+    pa_stream_unref(stream);
+    closes_done();
+
+    /* The hand-over file is there at that flush: the device is given up as
+     * at every hand-over, and the card is not tried. */
+    stream = dead_device_stream(context, "in error at the flush, the file there");
+    run_operation(stream, cork_run, 1);
+    opens = open_calls;
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    pcm_avail = -EIO;
+    keep_begin(context);
+    run_operation(stream, flush_run, 0);
+    keep_end(context);
+    pcm_avail = 0;
+    run_deferred(context);
+    closes_done();
+    check("the file there: the device is closed", stream->pcm != NULL, 0);
+    check("the file there: it is not a reopen that is waited for", stream->reopen_wait, 0);
+    check("the file there: no timer", stream->acquire_ev != NULL, 0);
+    check("the file there: the card is not tried", open_calls - opens, 0);
+    dead_device_end(stream);
+
+    /* The I/O path found the device dead under the paused stream, by a
+     * prepare that failed, and the call that takes it away is on its way
+     * when the stream is emptied. The device answers the flush without an
+     * error and nothing else marks it; it is dead all the same, and it is
+     * taken away at the flush as one found in error there. The call was
+     * for that device: it leaves alone the one the stream was given
+     * since. */
+    stream = dead_device_stream(context, "dead at the flush, a call on its way");
+    run_operation(stream, cork_run, 1);
+    prepare_error = -EIO;
+    device_dies(context, stream);
+    prepare_error = 0;
+    check("a call on its way: nothing but the call says the device is dead", stream->drop_unsafe, 0);
+    opens = open_calls;
+    closes = close_calls;
+    run_operation(stream, flush_run, 0);
+    closes_done();
+    check("a call on its way: the device is taken away at the flush", stream->pcm != NULL, 0);
+    check("a call on its way: it is closed", close_calls - closes, 1);
+    check("a call on its way: the card is tried, once", open_calls - opens, 1);
+    check("a call on its way: no timer is left", stream->acquire_ev != NULL, 0);
+    stream->pcm = (snd_pcm_t *)&pcm_token;
+    closes = close_calls;
+    run_reopen(context, stream);
+    closes_done();
+    check("a call on its way: the new device is still the stream's", stream->pcm != NULL, 1);
+    check("a call on its way: no device is closed", close_calls - closes, 0);
+    check("a call on its way: it is not a reopen that is waited for", stream->reopen_wait, 0);
+    dead_device_end(stream);
+
+    /* The device died under the paused stream and was taken away; the
+     * timer that opens the card again is not due yet when the stream is
+     * emptied. The flush does not leave the try to that timer. */
+    stream = dead_device_stream(context, "died under a pause, emptied before its timer");
+    run_operation(stream, cork_run, 1);
+    device_dies(context, stream);
+    run_reopen(context, stream);
+    check("emptied before its timer: the timer that opens the card is set", wait_set(stream), 50);
+    opens = open_calls;
+    run_operation(stream, flush_run, 0);
+    check("emptied before its timer: the flush is the try", open_calls - opens, 1);
+    check("emptied before its timer: the wait for the timer is over", stream->reopen_wait, 0);
+    check("emptied before its timer: no timer is left", stream->acquire_ev != NULL, 0);
+    timer_due(context, stream);
+    check("emptied before its timer: paused, nothing tries the card again", open_calls - opens, 1);
+    dead_device_end(stream);
+
+    /* The device died while the stream played, and the client pauses and
+     * empties the stream, as Soloist does in one moment at a track change,
+     * while the close of the dead device is still on its way. The pause
+     * took the timer away, so the flush is the try: it waits for the close
+     * and then tries the card. */
+    stream = dead_device_stream(context, "died, paused and emptied, the close on its way");
+    __sync_fetch_and_add(&close_slow_ms, 20);
+    device_dies(context, stream);
+    run_deferred(context);
+    run_operation(stream, cork_run, 1);
+    opens = open_calls;
+    check("the close on its way: it has not returned at the flush", __sync_fetch_and_add(&pcm_closes_in_flight, 0), 1);
+    run_operation(stream, flush_run, 0);
+    check("the close on its way: the flush waited for it", __sync_fetch_and_add(&pcm_closes_in_flight, 0), 0);
+    check("the close on its way: and tried the card, once", open_calls - opens, 1);
+    __sync_fetch_and_sub(&close_slow_ms, 20);
+    closes_done();
+    dead_device_end(stream);
+
+    /* A stream that plays is emptied with its device in error: the loop's
+     * next turn takes the device away, and the stream's timer opens the
+     * card again, as when the I/O path finds a device dead. */
+    stream = dead_device_stream(context, "in error at the flush, playing");
+    opens = open_calls;
+    pcm_avail = -EIO;
+    keep_begin(context);
+    run_operation(stream, flush_run, 0);
+    keep_end(context);
+    pcm_avail = 0;
+    check("playing: the device is left for the loop's next turn", deferred_cb == reopen_defer, 1);
+    check("playing: the flush does not try the card", open_calls - opens, 0);
+    run_reopen(context, stream);
+    check("playing: the stream waits for its reopen", stream->reopen_wait, 1);
+    check("playing: the timer that opens it is set", wait_set(stream), 50);
     dead_device_end(stream);
 
     /* The loop is freed before it made the deferred call: the client
@@ -2265,6 +2469,77 @@ held_positions_cases(pa_context *context)
     open_error = -ENOENT;
     setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
     check("no file named: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+
+    /* A paused stream whose device is found in error when it is emptied
+     * for the next fill, with a hand-over file named and not there. The
+     * card is tried at that flush, so whose it is is known before the
+     * fill. Another program holds it: the client is told 0 for both
+     * positions from the first piece of the fill on, and not the count
+     * while it fills the stream and 0 once a timer has tried the card. */
+    stream = playing_stream(context, "in error at the flush, the card held");
+    check("in error at the flush, held: the stream that played did not find the card held", stream->card_busy, 0);
+    open_error = -EBUSY;
+    run_operation(stream, cork_run, 1);
+    opens = open_calls;
+    pcm_avail = -EIO;
+    keep_begin(context);
+    run_operation(stream, flush_run, 0);
+    keep_end(context);
+    pcm_avail = 0;
+    run_deferred(context);
+    closes_done();
+    check("in error at the flush, held: the stream has no device", stream->pcm != NULL, 0);
+    check("in error at the flush, held: the card was tried before the fill", open_calls - opens, 1);
+    told = pa_stream_get_timing_info(stream);
+    check("in error at the flush, held, nothing written: the write position told", told->write_index, 0);
+    for (k = 0; k < 6; k++)
+    {
+        check("in error at the flush, held: write", pa_stream_write(stream, piece, sizeof(piece), NULL, 0, PA_SEEK_RELATIVE), 0);
+        told = pa_stream_get_timing_info(stream);
+        check("in error at the flush, held: at each piece the write position told is 0", told->write_index, 0);
+        check("in error at the flush, held: at each piece the read position told is 0", told->read_index, 0);
+    }
+    check("in error at the flush, held, filled: nothing else told differs", differ_beside_the_positions(told, &stream->timing), 0);
+    check("in error at the flush, held, filled: the count stands", stream->timing.write_index, 6 * one);
+    check("in error at the flush, held, filled: what was written is kept", ring_readable(stream->rb), (size_t)(6 * one));
+    check("in error at the flush, held, filled: the fill is no try", open_calls - opens, 1);
+    timer_due(context, stream);
+    told = pa_stream_get_timing_info(stream);
+    check("in error at the flush, held, a timer due: the write position told is 0", told->write_index, 0);
+    run_operation(stream, cork_run, 0);
+    told = pa_stream_get_timing_info(stream);
+    check("in error at the flush, held, told to play: the write position told is 0", told->write_index, 0);
+    check("in error at the flush, held, told to play: the read position told is 0", told->read_index, 0);
+    check("in error at the flush, held, told to play: the count stands", stream->timing.write_index, 6 * one);
+    open_error = -ENOENT;
+    check("in error at the flush, held: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+
+    /* The same with no other program on the card: the try at the flush
+     * does not find it held, and the fill is told what it has written.
+     * (No device is opened in these tests: the try fails here as for a
+     * device that is not there.) */
+    stream = playing_stream(context, "in error at the flush, the card not held");
+    run_operation(stream, cork_run, 1);
+    opens = open_calls;
+    pcm_avail = -EIO;
+    keep_begin(context);
+    run_operation(stream, flush_run, 0);
+    keep_end(context);
+    pcm_avail = 0;
+    run_deferred(context);
+    closes_done();
+    check("in error at the flush, not held: the card was tried before the fill", open_calls - opens, 1);
+    for (k = 0; k < 6; k++)
+        check("in error at the flush, not held: write", pa_stream_write(stream, piece, sizeof(piece), NULL, 0, PA_SEEK_RELATIVE), 0);
+    told = pa_stream_get_timing_info(stream);
+    check("in error at the flush, not held, filled: the write position told is the count", told->write_index, 6 * one);
+    check("in error at the flush, not held, filled: the read position told", told->read_index, 0);
+    check("in error at the flush, not held, filled: nothing else told differs", differ_beside_the_positions(told, &stream->timing), 0);
+    check("in error at the flush, not held: disconnect", pa_stream_disconnect(stream), 0);
     pa_stream_unref(stream);
     closes_done();
 

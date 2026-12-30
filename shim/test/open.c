@@ -985,6 +985,69 @@ dead_device_handed_over(pa_context *context, int writes_late)
 }
 
 /*
+ * A paused stream is flushed and its device is dead, with ALSA itself and
+ * with no hand-over file named. The device is one on which a prepare once
+ * left the far end dead; the library keeps that in mind for the stream, and
+ * the test sets the mark such a prepare leaves. The flush closes the
+ * device, waits for the close and opens the card before it returns: the
+ * stream has a device again, not started, before the client fills it, and
+ * no timer is left to try the card. Told to play, it plays what was filled.
+ */
+static void
+dead_at_a_paused_flush(pa_context *context)
+{
+    static const int16_t samples[2 * 8192];
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
+    pa_stream *stream = pa_stream_new(context, "dead at a paused flush", &spec, NULL);
+    const pa_timing_info *told;
+    const char *said;
+    unsigned turn;
+
+    unsetenv("APULSE_YIELD_PATH");
+    check("dead at a flush: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    check("dead at a flush: the device is open", stream->pcm != NULL, 1);
+    check("dead at a flush: write", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    for (turn = 0; turn < 10000 && ring_readable(stream->rb); turn++)
+        io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("dead at a flush: the device plays", stream->pcm ? (int)snd_pcm_state(stream->pcm) : -1, SND_PCM_STATE_RUNNING);
+
+    told_to(stream, 1);
+    stream->drop_unsafe = 1;
+    said_begin();
+    flushed(stream);
+    said = said_end();
+    check("dead at a flush: the dead device is said, once", lines_equal(said, "soloist-shim: pcm dead, reopen scheduled"), 1);
+    check("dead at a flush: its close has returned when the flush returns", __sync_fetch_and_add(&pcm_closes_in_flight, 0), 0);
+    check("dead at a flush: the stream has a device when the flush returns", stream->pcm != NULL, 1);
+    check("dead at a flush: one open is said", lines_with(said, "pcm open plug:held48 period="), 1);
+    check("dead at a flush: nothing failed", lines_with(said, "failed"), 0);
+    check("dead at a flush: nothing is waited for", lines_with(said, "pcm wait"), 0);
+    check("dead at a flush: no timer is left", wait_set(stream), -1);
+    check("dead at a flush: no reopen is waited for", stream->reopen_wait, 0);
+    check("dead at a flush: the device has not started", stream->pcm ? (int)snd_pcm_state(stream->pcm) : -1, SND_PCM_STATE_PREPARED);
+
+    /* The fill, and the word to play. */
+    check("dead at a flush: the fill", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    for (turn = 0; turn < 8; turn++)
+        io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("dead at a flush, filled: the device is given nothing while the stream is paused", ring_readable(stream->rb), sizeof(samples));
+    told = pa_stream_get_timing_info(stream);
+    check("dead at a flush, filled: the write position told is the count", told->write_index, sizeof(samples));
+    said_begin();
+    told_to(stream, 0);
+    said = said_end();
+    check("dead at a flush, told to play: no second open", lines_with(said, "pcm open"), 0);
+    for (turn = 0; turn < 10000 && stream->pcm && ring_readable(stream->rb); turn++)
+        io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("dead at a flush, told to play: the device took what was filled", ring_readable(stream->rb), 0);
+    check("dead at a flush, told to play: the device plays", stream->pcm ? (int)snd_pcm_state(stream->pcm) : -1, SND_PCM_STATE_RUNNING);
+
+    check("dead at a flush: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+}
+
+/*
  * A close that does not return. The library closes a device on a thread of
  * its own and opens none while such a close is on its way: on a card that
  * takes one client the open would find it busy. A close that has not
@@ -1601,6 +1664,7 @@ int main(int argc, char **argv)
     waits_grow(context, "held48", "refusing device");
     dead_device_handed_over(context, 0);
     dead_device_handed_over(context, 1);
+    dead_at_a_paused_flush(context);
     close_that_stays(context);
     idle_hand_over(mainloop, context);
 

@@ -350,7 +350,11 @@ card that was handed over:
   flushes it while it is paused and has no card: that is how Soloist
   begins the next track, and the last try can be as old as the stream.
   The try ends as the one at the connect does. A stream that waits to
-  play is not tried by a flush.
+  play is not tried by a flush. A card that is dead at such a flush is
+  closed there and tried in the same flush, whether or not a hand-over
+  file is named: the library waits for that close, for 50 ms at most,
+  and does not leave the try to a timer that would come due after
+  Soloist has begun to fill the stream.
 - For as long as the last try found the card held, Soloist is told 0 for
   both positions, as in step 2, from before it fills the stream, and what
   it writes is kept and counted. Once Soloist has told the stream to
@@ -439,14 +443,14 @@ Every line the library can print:
 | `pcm open DEV failed: WHAT (rate=R channels=C client_fmt=F)` | the device was opened and refused what Soloist plays, which is in the brackets; `WHAT` is the part refused: `the sample format is refused`, `the rate is refused`, `the channels are refused`, `no period is accepted`, `no buffer is accepted`, `the parameters are refused`, `the device is not prepared`, or `out of memory`; written once until the device has been open again; the library keeps retrying |
 | `pcm rate R refused (near=N)` | the card does not do rate `R`; use `plughw` or `plug`; written once, as the line above |
 | `cork 1 pcm=1` / `cork 0 pcm=1` | pause / play; `pcm=1` means the card is open |
-| `flush ring pcm=1 drop_unsafe=0 avail=N` | a seek or a track change discarded the queued audio; `drop_unsafe=1` says that a `prepare` left the device dead earlier on this stream, and that this flush closes the device and opens it again |
+| `flush ring pcm=1 drop_unsafe=0 avail=N` | a seek or a track change discarded the queued audio; `drop_unsafe=1` says that a `prepare` left the device dead earlier on this stream, and that this flush closes the device and opens it again. A negative `avail` is the device answering the flush with an error; but for -11 and -77 that device is closed and opened again too |
 | `write N -> M queued=Q paused=P pcm=C` | one of the first eight writes; `M < N` is a short write, normal when the ring is nearly full |
 | `ring dry, pcm STATE delay=D wait=Wms` | Soloist stopped supplying audio; the card still holds `D` frames (`-1`: it would not say); the library looks again in `W` ms |
 | `underflow after N ms, pcm STATE delay=D` | the dry spell was real; Soloist has been told, once, `N` ms after the ring ran dry |
 | `poll error, pcm XRUN` | the card underran; recovered with one prepare, position held |
 | `avail ERR` / `writei ERR, avail=N` | an ALSA error on the I/O path; recovered with one prepare. `avail Broken pipe` is the card found run dry, and nothing is wrong: it is written at the end of a playlist, with the `underflow` line, and when a stream that was emptied (a seek, a track change) stayed paused for longer than the card holds audio and is then told to play. The card is prepared and the next audio plays |
 | `pcm prepared, its descriptor still in error` | the prepare succeeded and the card's descriptor reports an error all the same: the far end of the device has gone. The handle is dead; `pcm dead, reopen scheduled` follows |
-| `pcm prepare failed` / `pcm dead, reopen scheduled` | the handle is dead; closed and reopened away from the I/O thread. If the hand-over file is there at that moment, `pcm close handed off keep=1` stands in the place of `pcm dead, reopen scheduled`: the dead handle is given up as at any hand-over, see [Sharing the card](#sharing-the-card-with-another-player) |
+| `pcm prepare failed` / `pcm dead, reopen scheduled` | the handle is dead; closed and reopened away from the I/O thread. Under a stream that plays the stream's timer opens the card again, 50 ms later; a paused stream that is flushed opens it in that flush, once the close has returned. If the hand-over file is there at that moment, `pcm close handed off keep=1` stands in the place of `pcm dead, reopen scheduled`: the dead handle is given up as at any hand-over, see [Sharing the card](#sharing-the-card-with-another-player) |
 | `pcm close handed off keep=1` | the card was released on request, position held; `keep=0` on disconnect |
 | `stream disconnect` | Soloist closed the stream |
 | `pa_NAME` | a Pulse call Soloist made; the frequent ones log eight times, then `(further calls not logged)` |
@@ -702,7 +706,16 @@ an audio device:
   such a hand-over the call that was to take the dead device away sets
   no timer, opens no card for a paused stream and leaves alone a device
   the stream was given since, unless that one has died as well; closed
-  with the loop when the loop is freed before it took the device away);
+  with the loop when the loop is freed before it took the device away;
+  under a paused stream that is flushed, taken away in that flush and
+  the card tried there, once, with no timer left: a device that answers
+  the flush with an error, one the I/O path found dead and that was
+  still to be taken away, one taken away with its timer not yet due,
+  and one whose close is still on its way, which is waited for; a close
+  that stays away for 50 ms leaves the try to the timer; with the
+  hand-over file there the device is given up and nothing is tried; a
+  flush that runs after the disconnect waits for no close;
+  under a stream that plays the loop's next turn and the timer do it);
 - operations that still wait when their stream or context goes (a cork,
   a flush, a timing update and the calls on the context each hold what
   they run on; a stream that is no longer connected opens no card; an
@@ -740,13 +753,18 @@ an audio device:
   fill for a stream whose last try found the card held, through a pause
   and while the file is there, until a try finds the card no longer held
   or the stream has a device; with no hand-over file named, no try at
-  the connect and the count for a card that is held).
+  the connect and the count for a card that is held; for a paused
+  stream whose device is dead when it is flushed, 0 for both positions
+  from the first piece of the fill when the try in that flush found the
+  card held, and the count when it did not).
 
 The fourteenth runs against ALSA itself, on a test device with no sound
 card behind it (`test/pcm_fixed.c`): the open at the device's own rate
 and at another; what is written about a device that is not opened, and
 how often; the waits between the tries; a device that dies in the moment
-of a hand-over; a close that does not return; the positions the client is told while
+of a hand-over; a paused stream that is flushed with a dead device, which
+has the card open again, not started, when the flush returns, and plays
+what is then filled; a close that does not return; the positions the client is told while
 the hand-over file is there and once the device is open; a start as
 Soloist makes it with a hand-over file named, on a card that another
 program holds until it lets go, on a free card that is opened at the
@@ -842,7 +860,11 @@ where each rule was learned; the rule holds everywhere.
   the handle of a stream on which a `prepare` once left the device dead,
   as it did on that switcher (`drop_unsafe=1` in the diagnostics): from
   then on every flush of that stream closes the device and opens it
-  again.
+  again. Under a stream that plays, the loop's next turn closes the
+  device and the stream's timer opens the card, 50 ms later. Under a
+  paused stream both are done within the flush, before the client fills
+  the stream: the close is waited for, for 50 ms at most, and then the
+  card is tried.
 - `pa_context_connect` sets CONNECTING then READY in the same call.
 - The ring is sized in time at the client's frame size.
   `pa_stream_writable_size` is the room left against `tlength`.
