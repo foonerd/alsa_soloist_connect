@@ -512,9 +512,13 @@ rely on is the same for both.
   figure does not depend on when Soloist last asked. What the card still
   held at the pause is played out under the pause and is counted once
   the stream plays again. A card that had run dry by the pause holds
-  nothing, and all it was given counts as played; one that does not say
-  what it holds leaves the position it last told. While the stream is
-  paused the card is not asked. While the hand-over file keeps a stream
+  nothing, and all it was given counts as played, also when it is the
+  question of the pause that finds it dry: a card can read as running
+  until it is asked, as one behind `dmix` does, and the library goes by
+  what the card is after the question. One that does not say what it
+  holds and has not run dry leaves the position it last told. The same
+  holds at a hand-over. While the stream is paused the card is not
+  asked. While the hand-over file keeps a stream
   off the card, and with a hand-over file named while the stream's last
   try found the card held by another program, Soloist is told 0 for both
   positions ([Sharing the card](#sharing-the-card-with-another-player));
@@ -706,13 +710,15 @@ an audio device:
   position held at a hand-over is where playback stopped, read from the
   device once more when the library's own look or the client's question
   finds the file, also when the client never asked and when the device
-  has run dry; a device that does not say what it holds leaves the
+  has run dry, whether it was marked so before or is found dry by that
+  very question; a device that does not say what it holds leaves the
   position it last told, and a paused one is not asked; the position a
   paused stream is told is where it stood at the pause, read from the
   device once at the pause, also when the client never asked, and not
   again while the stream is paused or when it is paused once more; a
-  device that had run dry by the pause counts as played out, and one
-  that does not say leaves the position it last told);
+  device that had run dry by the pause counts as played out, marked so
+  before or found dry by the question of the pause, and one that does
+  not say leaves the position it last told);
 - timing precision;
 - drain and recovery (a device that ran dry and is then paused has all
   it was given counted, as when it is recovered first; a recovery under

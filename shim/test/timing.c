@@ -14,6 +14,10 @@ static snd_pcm_sframes_t pcm_delay;
 static snd_pcm_sframes_t pcm_avail = 1024;
 static snd_pcm_state_t pcm_state = SND_PCM_STATE_RUNNING;
 static int delay_error;
+/* The device has run dry and is not marked so yet. A device can read as
+ * running until it is asked, as dmix does: the question says Broken pipe,
+ * and the device is in XRUN from that call on, not before it. */
+static int delay_finds_dry;
 static unsigned delay_calls;
 static unsigned avail_calls;
 static unsigned prepare_calls;
@@ -30,6 +34,11 @@ int __wrap_snd_pcm_delay(snd_pcm_t *pcm, snd_pcm_sframes_t *delay)
 {
     (void)pcm;
     delay_calls++;
+    if (delay_finds_dry) {
+        delay_finds_dry = 0;
+        pcm_state = SND_PCM_STATE_XRUN;
+        delay_error = -EPIPE;
+    }
     *delay = pcm_delay;
     return delay_error;
 }
@@ -188,6 +197,7 @@ new_stream(pa_context *context, pa_sample_format_t format, unsigned rate,
     stream_clock_start(stream);
     pcm_delay = 0;
     delay_error = 0;
+    delay_finds_dry = 0;
     pcm_avail = 1024;
     pcm_state = SND_PCM_STATE_RUNNING;
     return stream;
@@ -392,6 +402,21 @@ lifecycle_cases(pa_context *context)
     setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
     free_stream(stream);
 
+    /* The device ran dry and nothing has asked it since: it still reads as
+     * running, and the question of the hand-over is the one that finds it
+     * dry. It holds nothing, and all it was given is played. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    stream->timing.write_index = second;
+    pcm_delay = 24000;
+    shim_stream_update_timing(stream);
+    delay_finds_dry = 1;
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    shim_stream_maybe_yield(stream);
+    check("hand-over, found dry by its question: the device said so when it was asked", pcm_state, SND_PCM_STATE_XRUN);
+    check("hand-over, found dry by its question: all the device was given is played", stream->timing.read_index, second);
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    free_stream(stream);
+
     /* A device that does not say what it holds, and has not run dry, is not
      * read: a device that died and is not found dead yet would have all it
      * was given counted as played. The position it last told stands. */
@@ -479,6 +504,19 @@ lifecycle_cases(pa_context *context)
     run_operation(stream, cork_run, 1);
     shim_stream_update_timing(stream);
     check("pause, run dry: all the device was given is played", stream->timing.read_index, second);
+    free_stream(stream);
+
+    /* The device ran dry and nothing has asked it since: it still reads as
+     * running, and the question of the pause is the one that finds it dry. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    stream->timing.write_index = second;
+    pcm_delay = 24000;
+    shim_stream_update_timing(stream);
+    delay_finds_dry = 1;
+    run_operation(stream, cork_run, 1);
+    check("pause, found dry by its question: the device said so when it was asked", pcm_state, SND_PCM_STATE_XRUN);
+    shim_stream_update_timing(stream);
+    check("pause, found dry by its question: all the device was given is played", stream->timing.read_index, second);
     free_stream(stream);
 
     /* A device that does not say what it holds, and has not run dry, is not

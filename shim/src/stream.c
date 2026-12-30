@@ -1400,8 +1400,11 @@ stream_clock_hold(pa_stream *s)
  * still holds and what the device says it still holds.
  *
  * A device that does not say is taken to hold nothing, which is so for one
- * that ran dry. With must_tell it is not counted at all, and the position
- * it last told stands.
+ * that ran dry. With must_tell only a device that has run dry is taken so:
+ * any other that does not say is not counted at all, and the position it
+ * last told stands. Whether it has run dry is read after the question and
+ * not before it: a device can read as running until it is asked, as dmix
+ * does, and the question that finds it dry says Broken pipe.
  */
 static int64_t
 stream_sample_played(pa_stream *s, int must_tell)
@@ -1420,7 +1423,8 @@ stream_sample_played(pa_stream *s, int must_tell)
     if (s->pcm && snd_pcm_delay(s->pcm, &delay) == 0) {
         if (delay > 0)
             queued += (size_t)delay * fs;
-    } else if (must_tell) {
+    } else if (must_tell &&
+               !(s->pcm && snd_pcm_state(s->pcm) == SND_PCM_STATE_XRUN)) {
         return s->clock_last_played_bytes;
     }
 
@@ -1456,7 +1460,7 @@ stream_clock_last_look(pa_stream *s)
 {
     if (!s->clock_running || !s->pcm)
         return;
-    stream_sample_played(s, snd_pcm_state(s->pcm) != SND_PCM_STATE_XRUN);
+    stream_sample_played(s, 1);
 }
 
 void
