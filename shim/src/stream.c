@@ -681,16 +681,25 @@ stream_close_holds(pa_stream *s)
 /*
  * Waits until no close is on its way, for at most ms milliseconds, and says
  * whether that came. A close is made on a thread of its own because it may
- * not return; one that does returns within a few milliseconds.
+ * not return; one that does returns within a few milliseconds. The wait is
+ * the time that has passed, not the number of its sleeps: a signal cuts a
+ * sleep short.
  */
 static int
 stream_closes_returned(unsigned ms)
 {
     const struct timespec step = {0, 1000 * 1000};
-    unsigned waited;
+    struct timespec from, now;
+    int64_t waited;
 
-    for (waited = 0; pcm_closes_in_flight; waited++) {
-        if (waited >= ms)
+    if (clock_gettime(CLOCK_MONOTONIC, &from) != 0)
+        return !pcm_closes_in_flight;
+    while (pcm_closes_in_flight) {
+        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+            return 0;
+        waited = ((int64_t)now.tv_sec - (int64_t)from.tv_sec) * 1000 +
+                 ((int64_t)now.tv_nsec - (int64_t)from.tv_nsec) / 1000000;
+        if (waited >= (int64_t)ms)
             return 0;
         nanosleep(&step, NULL);
     }

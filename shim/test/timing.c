@@ -162,9 +162,17 @@ int __wrap_snd_pcm_close(snd_pcm_t *pcm)
     return 0;
 }
 
+/* Each wait is cut short at once, as a signal cuts a sleep short. */
+static int wait_cut_short;
+
 static int
 wait_step(const struct timespec *step, struct timespec *left)
 {
+    if (wait_cut_short)
+    {
+        errno = EINTR;
+        return -1;
+    }
     if (!close_let_go_in_wait)
         return nanosleep(step, left);
     close_let_go_in_wait = 0;
@@ -1688,6 +1696,31 @@ dead_device_cases(pa_context *context)
     check("emptied before its timer: no timer is left", stream->acquire_ev != NULL, 0);
     timer_due(context, stream);
     check("emptied before its timer: paused, nothing tries the card again", open_calls - opens, 1);
+    dead_device_end(stream);
+
+    /* The wait for a close that is on its way goes by the time that has
+     * passed, not by the number of its sleeps: with every sleep cut short
+     * by a signal it lasts its 50 ms all the same. */
+    stream = dead_device_stream(context, "the wait for a close, its sleeps cut short");
+    __sync_fetch_and_add(&close_held, 1);
+    device_dies(context, stream);
+    run_deferred(context);
+    check("sleeps cut short: the close is on its way", __sync_fetch_and_add(&pcm_closes_in_flight, 0), 1);
+    {
+        struct timespec from, to;
+        int returned;
+
+        clock_gettime(CLOCK_MONOTONIC, &from);
+        wait_cut_short = 1;
+        returned = stream_closes_returned(50);
+        wait_cut_short = 0;
+        clock_gettime(CLOCK_MONOTONIC, &to);
+        check("sleeps cut short: the close has not returned", returned, 0);
+        check("sleeps cut short: the wait lasted its 50 ms",
+              (to.tv_sec - from.tv_sec) * 1000 + (to.tv_nsec - from.tv_nsec) / 1000000 >= 50, 1);
+    }
+    __sync_fetch_and_sub(&close_held, 1);
+    closes_done();
     dead_device_end(stream);
 
     /* A device is found dead with audio in the library, and the loop calls
