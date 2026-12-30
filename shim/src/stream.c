@@ -1229,8 +1229,10 @@ stream_schedule_reopen(pa_stream *s)
  * takes, because no card is opened while one is on its way; with the close
  * back, the wait for the timer that was to open the card again is over and
  * the try is made here. A close that stays away longer is not waited for:
- * the try is refused as every try is in that time, and a timer that is set
- * stands and does the trying.
+ * the try is refused as every try is in that time. A timer that is set
+ * stands and makes one more try when it comes due; no timer tries the card
+ * for a paused stream after that one, and the stream is given the card when
+ * it is told to play.
  */
 static void
 stream_try_at_flush(pa_stream *s)
@@ -1630,9 +1632,10 @@ cork_run(pa_operation *op)
          * goes with it. After a device died the stream waits for its timer
          * to open the device again, and until that timer nothing else is a
          * try. Paused in that wait, the stream waits for nothing: it is a
-         * paused stream without a device, and the flush before the next
-         * fill, or the word to play, is its try, as after any pause. Left
-         * waiting with no timer to end the wait, it refused both.
+         * paused stream without a device, and the word to play is its try,
+         * as after any pause; so is the flush before the next fill when a
+         * hand-over file is named. Left waiting with no timer to end the
+         * wait, it refused both.
          */
         if (s->acquire_ev && s->c->api->time_free) {
             s->c->api->time_free(s->acquire_ev);

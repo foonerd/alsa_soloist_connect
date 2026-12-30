@@ -1551,6 +1551,49 @@ dead_device_cases(pa_context *context)
     check("the close stays: once it is back the timer is the try", open_calls - opens, 1);
     dead_device_end(stream);
 
+    /* The close is still away when that timer comes due: its try is refused
+     * as the flush's was. It was the one more try: no timer tries the card
+     * for the paused stream after it, also with the close back, and the
+     * stream is given the card when it is told to play, at once. */
+    stream = dead_device_stream(context, "in error at the flush, the close stays past the timer");
+    run_operation(stream, cork_run, 1);
+    opens = open_calls;
+    __sync_fetch_and_add(&close_held, 1);
+    pcm_avail = -EIO;
+    run_operation(stream, flush_run, 0);
+    pcm_avail = 0;
+    check("past the timer: the flush does not try the card", open_calls - opens, 0);
+    check("past the timer: the timer is set, 50 ms", wait_set(stream), 50);
+    acquire_retry(context->api, stream->acquire_ev, NULL, stream);
+    check("past the timer: the timer's try is refused, the close is away", open_calls - opens, 0);
+    __sync_fetch_and_sub(&close_held, 1);
+    closes_done();
+    if (stream->acquire_ev)
+        acquire_retry(context->api, stream->acquire_ev, NULL, stream);
+    check("past the timer: the close back, no timer tries the card for the paused stream", open_calls - opens, 0);
+    check("past the timer: no timer is left", stream->acquire_ev != NULL, 0);
+    run_operation(stream, cork_run, 0);
+    check("past the timer: told to play, the card is tried at once", open_calls - opens, 1);
+    dead_device_end(stream);
+
+    /* No hand-over file is named. The device died while the stream played
+     * and was taken away; the client pauses, which ends the wait, and then
+     * empties the stream. Nothing the client is told goes by a try here,
+     * and the flush makes none: the word to play is the try, at once. */
+    stream = dead_device_stream(context, "died, paused and emptied, no file named");
+    unsetenv("APULSE_YIELD_PATH");
+    device_dies(context, stream);
+    run_reopen(context, stream);
+    run_operation(stream, cork_run, 1);
+    check("no file named: the pause ends the wait", stream->reopen_wait, 0);
+    check("no file named: and takes the timer away", stream->acquire_ev != NULL, 0);
+    opens = open_calls;
+    run_operation(stream, flush_run, 0);
+    check("no file named: the flush is no try", open_calls - opens, 0);
+    run_operation(stream, cork_run, 0);
+    check("no file named: told to play, the card is tried at once", open_calls - opens, 1);
+    dead_device_end(stream);
+
     /* The client disconnects the paused stream, and the flush it asked
      * for runs after that, while the close of the device is on its way. A
      * stream that is no longer connected is given no card: its flush

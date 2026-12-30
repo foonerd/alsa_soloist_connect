@@ -752,7 +752,9 @@ an audio device:
   the flush with an error, one the I/O path found dead and that was
   still to be taken away, one taken away with its timer not yet due,
   and one whose close is still on its way, which is waited for; a close
-  that stays away for 50 ms leaves the try to the timer; with the
+  that stays away for 50 ms leaves one more try to the timer that is
+  set, and after it the card is tried when the stream is told to play;
+  with the
   hand-over file there the device is given up and nothing is tried; a
   flush that runs after the disconnect waits for no close;
   under a stream that plays the loop's next turn and the timer do it; a
@@ -771,8 +773,9 @@ an audio device:
   another program, after a device died and at a hand-over; with no timer
   set the write is the try, and so is the resume after a pause; a pause
   before the timer of a device that died ends that wait, whichever of
-  the pause and the death came first, and the flush or the resume after
-  it is the try);
+  the pause and the death came first, and the resume after it is the
+  try, as is a flush when a hand-over file is named and as none is
+  without one);
 - the loop's sleep (it waits until its next timer is due and does not
   turn without a pause while the timer is still ahead);
 - the first write (a device that has not started is written to on the
