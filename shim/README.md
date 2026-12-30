@@ -1,4 +1,4 @@
-# Pulse shim 0.2.14
+# Soloist ALSA shim 0.2.14
 
 One `libpulse.so.0` that lets Spotify Soloist play through ALSA, with no
 PulseAudio and no PipeWire on the system.

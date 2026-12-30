@@ -1,4 +1,4 @@
-# Pulse shim 0.2.13 (Soloist → ALSA)
+# Soloist ALSA shim 0.2.13 (Soloist → ALSA)
 
 Purpose-driven `libpulse.so.0`. Soloist dlopens this name. The library
 implements the 48 `pa_*` symbols that binary looks up (see `shim/ABI.txt`)

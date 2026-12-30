@@ -1,10 +1,10 @@
 #!/bin/bash
-# Runs inside the Bookworm container. Builds the purpose-driven Pulse shim.
+# Runs inside the Bookworm container. Builds the purpose-driven Soloist ALSA shim.
 # Runtime deps: libasound2 + libc. No glib, no libpulse.
 
 set -euo pipefail
 
-echo "[+] Starting Pulse shim build"
+echo "[+] Starting Soloist ALSA shim build"
 echo "[+] Architecture: ${ARCH:-unknown}"
 
 SOURCE_DIR="/build/shim"

@@ -12,23 +12,23 @@ All notable changes to Spotify Soloist Connect are recorded here. The format fol
 
 ## [0.9.9] - 2026-11-05
 
-- **A card whose delay figure stepped up is still playing.** The Pulse shim moves to 0.2.13, release `shim-v0.2.13`. The delay a card reports is a pointer estimate and can rise by a frame or two while the card is consuming; 0.2.12 read any figure that had not fallen as a stuck software plugin and could report the card dry early. Only a figure exactly where it was is stuck now. Found in review of 0.2.12 before anyone heard it. Smoke tested with 0.9.11 and taken to the store on 2026-11-24.
+- **A card whose delay figure stepped up is still playing.** The Soloist ALSA shim moves to 0.2.13, release `shim-v0.2.13`. The delay a card reports is a pointer estimate and can rise by a frame or two while the card is consuming; 0.2.12 read any figure that had not fallen as a stuck software plugin and could report the card dry early. Only a figure exactly where it was is stuck now. Found in review of 0.2.12 before anyone heard it. Smoke tested with 0.9.11 and taken to the store on 2026-11-24.
 
 ## [0.9.8] - 2026-11-05
 
-- **The dry-spell check no longer cuts a card that is still playing.** The Pulse shim moves to 0.2.12, release `shim-v0.2.12`. 0.2.11 decided at a fixed moment and could report the card dry while it still held audio, and waited a whole buffer before looking at a card that had said it was empty. The shim now waits for what the card says it still holds, looks again while that figure shrinks, and reports only when the card has stopped, is empty, or its figure has stopped moving. Found in review of 0.2.11 before any confirmation on the reporters' hardware. Pre-release until the mid-track case has been heard on that hardware and a non-gapless track end on Volumio.
+- **The dry-spell check no longer cuts a card that is still playing.** The Soloist ALSA shim moves to 0.2.12, release `shim-v0.2.12`. 0.2.11 decided at a fixed moment and could report the card dry while it still held audio, and waited a whole buffer before looking at a card that had said it was empty. The shim now waits for what the card says it still holds, looks again while that figure shrinks, and reports only when the card has stopped, is empty, or its figure has stopped moving. Found in review of 0.2.11 before any confirmation on the reporters' hardware. Pre-release until the mid-track case has been heard on that hardware and a non-gapless track end on Volumio.
 
 ## [0.9.7] - 2026-11-05
 
-- **The daemon is told when the card runs dry.** The Pulse shim moves to 0.2.11, release `shim-v0.2.11`. When the daemon stops writing for long enough that the card runs out, the shim now reports an underflow to it, once, the way a PulseAudio server would; before, the daemon was told its audio had all played and never told it had run out, and could wait forever with the card stopped. A card underrun is recovered and logged where it used to be absorbed in silence. Reported on piCorePlayer by ludoo in issue 1 after 0.2.10; the notification is the second half of the patch he posted there. Confirmed on the bench on a hardware PCM at the end of a queue; not yet confirmed mid-track on the reporter's hardware, and superseded by 0.9.8 before that confirmation. The shim's own README now documents its use on any ALSA system.
+- **The daemon is told when the card runs dry.** The Soloist ALSA shim moves to 0.2.11, release `shim-v0.2.11`. When the daemon stops writing for long enough that the card runs out, the shim now reports an underflow to it, once, the way a PulseAudio server would; before, the daemon was told its audio had all played and never told it had run out, and could wait forever with the card stopped. A card underrun is recovered and logged where it used to be absorbed in silence. Reported on piCorePlayer by ludoo in issue 1 after 0.2.10; the notification is the second half of the patch he posted there. Confirmed on the bench on a hardware PCM at the end of a queue; not yet confirmed mid-track on the reporter's hardware, and superseded by 0.9.8 before that confirmation. The shim's own README now documents its use on any ALSA system.
 
 ## [0.9.6] - 2026-11-04
 
-- **A track's end is reported exactly, so the next track starts on its own.** The Pulse shim moves to 0.2.10, release `shim-v0.2.10`. Played, frozen and held positions are kept in client bytes instead of passing through microseconds and back, which left the read index one frame short of the write index at the end of every stream; the daemon now sees its end-of-stream played out. Active underrun recovery takes its snapshot of played bytes before preparing the PCM and freezing the clock, so it no longer holds a stale position. With Soloist started by hand outside Volumio, a track could sit at its end forever and never advance; reported with a patch by ludoo on piCorePlayer and confirmed on moOde by felipec84 in issue 1. The shim's regression tests run in CI on every push and before every shim release.
+- **A track's end is reported exactly, so the next track starts on its own.** The Soloist ALSA shim moves to 0.2.10, release `shim-v0.2.10`. Played, frozen and held positions are kept in client bytes instead of passing through microseconds and back, which left the read index one frame short of the write index at the end of every stream; the daemon now sees its end-of-stream played out. Active underrun recovery takes its snapshot of played bytes before preparing the PCM and freezing the clock, so it no longer holds a stale position. With Soloist started by hand outside Volumio, a track could sit at its end forever and never advance; reported with a patch by ludoo on piCorePlayer and confirmed on moOde by felipec84 in issue 1. The shim's regression tests run in CI on every push and before every shim release.
 
 ## [0.9.5] - 2026-11-04
 
-- **The Pulse shim ships from its own release line.** The library in `alsa-lib/` is release `shim-v0.2.9` of this repository, built by GitHub Actions from the same source and byte for byte the library shipped since 0.8.4. `alsa-lib/RELEASE` names the release and carries its digests, and every package is checked against it before it is published. Nothing changes on the player.
+- **The Soloist ALSA shim ships from its own release line.** The library in `alsa-lib/` is release `shim-v0.2.9` of this repository, built by GitHub Actions from the same source and byte for byte the library shipped since 0.8.4. `alsa-lib/RELEASE` names the release and carries its digests, and every package is checked against it before it is published. Nothing changes on the player.
 
 ## [0.9.4] - 2026-11-04
 
@@ -187,7 +187,7 @@ All notable changes to Spotify Soloist Connect are recorded here. The format fol
 
 ## [0.6.3] - 2026-08-21
 
-- apulse replaced by the in-tree Pulse shim. The apulse build path is retired.
+- apulse replaced by the in-tree Soloist ALSA shim. The apulse build path is retired.
 
 ## [0.6.2] - 2026-08-21
 

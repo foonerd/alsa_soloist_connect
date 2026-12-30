@@ -1,6 +1,6 @@
 name: shim release
 
-# A shim-v* tag builds the Pulse shim for the three architectures in the
+# A shim-v* tag builds the Soloist ALSA shim for the three architectures in the
 # same Debian 12 containers the workstation uses, gates each library on its
 # runtime links, runs the regression tests where the source carries them,
 # archives each payload and publishes one GitHub release carrying the three
@@ -37,7 +37,7 @@ jobs:
         run: |
           version=$(scripts/shim-release.sh version)
           [ "$GITHUB_REF_NAME" = "shim-v$version" ] || { echo "the tag is $GITHUB_REF_NAME, shim/CMakeLists.txt carries $version" >&2; exit 1; }
-          grep -q "^# Pulse shim $version\$" shim/README.md || { echo "shim/README.md is not headed 'Pulse shim $version'" >&2; exit 1; }
+          grep -q "^# Soloist ALSA shim $version\$" shim/README.md || { echo "shim/README.md is not headed 'Soloist ALSA shim $version'" >&2; exit 1; }
       # The ARM containers run under QEMU, as they do on the workstation.
       - uses: docker/setup-qemu-action@v4
         if: matrix.arch != 'amd64'
@@ -84,7 +84,7 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#shim-v}"
           {
-            printf 'Pulse shim %s: `libpulse.so.0` for Spotify Soloist, built from `shim/` at %s in Debian 12 containers. Runtime link is `libasound` and libc only.\n\n' "$version" "$(git rev-parse HEAD)"
+            printf 'Soloist ALSA shim %s: `libpulse.so.0` for Spotify Soloist, built from `shim/` at %s in Debian 12 containers. Runtime link is `libasound` and libc only.\n\n' "$version" "$(git rev-parse HEAD)"
             printf 'One archive per userspace, each holding `libpulse.so.0`, `SOURCE_REVISION` and `LICENSE`: `amd64` (x86_64), `arm64` (aarch64), `armhf` (armv7l). The same library is also here on its own as `libpulse-<arch>.so.0`, to be saved as `libpulse.so.0`. `SHA256SUMS` carries the digest of every file. The contract, the environment and how to install it on any Linux are in `shim/README.md`; the changes in `shim/CHANGELOG.md`.\n'
             cat .github/release-footer.md
           } > dist/notes.md

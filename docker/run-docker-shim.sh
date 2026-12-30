@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the purpose-driven Pulse shim in a Bookworm container.
+# Builds the purpose-driven Soloist ALSA shim in a Bookworm container.
 # Usage: ./docker/run-docker-shim.sh <arch> [--verbose]
 #
 # Output: out/<arch>/libpulse.so.0 and out/<arch>/SOURCE_REVISION, the commit
@@ -53,7 +53,7 @@ fi
 SHIM_REF="$(git -C "$REPO_DIR" rev-parse HEAD)"
 
 echo "========================================"
-echo "Building Pulse shim for $ARCH"
+echo "Building Soloist ALSA shim for $ARCH"
 echo "========================================"
 echo "  Platform: $PLATFORM"
 echo "  Image:    $IMAGE_NAME"

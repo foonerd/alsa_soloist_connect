@@ -1,7 +1,7 @@
 #!/bin/bash
 # Launcher for the Soloist daemon on Volumio 3.
 # Reads settings from /data/soloist/soloist.env (written by the plugin).
-# Routes audio through the in-tree Pulse shim (libpulse.so.0) onto pcm.volumio.
+# Routes audio through the in-tree Soloist ALSA shim (libpulse.so.0) onto pcm.volumio.
 # Environment names APULSE_* are historical; the launcher still exports them.
 # Handles the glibc sideload when the system glibc is older than Soloist.
 set -e
@@ -60,7 +60,7 @@ if [ -n "${APULSE_DIR_OVERRIDE:-}" ]; then
 fi
 
 if [ ! -f "$APULSE_DIR/libpulse.so.0" ]; then
-  echo "Pulse shim missing at $APULSE_DIR (userspace $APULSE_ARCH, uname=$(uname -m))." >&2
+  echo "Soloist ALSA shim missing at $APULSE_DIR (userspace $APULSE_ARCH, uname=$(uname -m))." >&2
   exit 1
 fi
 

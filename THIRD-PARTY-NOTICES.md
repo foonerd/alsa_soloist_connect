@@ -5,7 +5,7 @@ It does not relicense, override or replace any of their terms.
 Each component below keeps its own licence, and those terms govern that component.
 
 The project's own code is MIT, Copyright (c) 2026 Just a nerd. See [LICENSE](LICENSE).
-That includes the Pulse shim in [`shim/`](shim/) and the shipped
+That includes the Soloist ALSA shim in [`shim/`](shim/) and the shipped
 `libpulse.so.0` under `soloist_connect/alsa-lib/`.
 
 ---

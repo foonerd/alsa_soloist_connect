@@ -1,6 +1,6 @@
 FROM debian:bookworm
 
-# Build environment for the Pulse shim.
+# Build environment for the Soloist ALSA shim.
 #
 # Debian Bookworm arm64, matching Volumio 4's base, so the library links
 # against the same glibc the target has. Built under qemu on an x86 host;

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the Pulse shim for every architecture the releases ship (amd64,
+# Build the Soloist ALSA shim for every architecture the releases ship (amd64,
 # arm64, armhf) into out/<arch>/. Same matrix style as
 # peppyalsa-builds/build-matrix.sh.
 
@@ -13,7 +13,7 @@ for arg in "$@"; do
 done
 
 echo "========================================"
-echo "Pulse shim build matrix (Debian 12 containers)"
+echo "Soloist ALSA shim build matrix (Debian 12 containers)"
 echo "========================================"
 echo ""
 

@@ -94,11 +94,11 @@ Do not turn on **Let a queued track play on the active Spotify device** unless y
 ## How the audio path works
 
 ```
-Spotify app  ->  soloist daemon  ->  Pulse shim  ->  pcm.volumio  ->  AAMPP / DSP  ->  DAC
+Spotify app  ->  soloist daemon  ->  Soloist ALSA shim  ->  pcm.volumio  ->  AAMPP / DSP  ->  DAC
 ```
 
 Soloist has no ALSA backend of its own; it speaks PipeWire or PulseAudio.
-The plugin ships a private Pulse shim (`libpulse.so.0`) that implements the PulseAudio client calls Soloist uses, and points Soloist at it.
+The plugin ships a private Soloist ALSA shim (`libpulse.so.0`) that implements the PulseAudio client calls Soloist uses, and points Soloist at it.
 No PulseAudio daemon is installed, and nothing else on the system is changed.
 
 Sample rate and quality shown in the Volumio UI are worked out on the device.
@@ -168,7 +168,7 @@ A device left powered off past the expiry will refresh on its next start, provid
 
 **Skip and seek are not instant.**
 Volumio's ALSA chain buffers audio ahead of the DAC, and it applies the Output Buffer setting twice, so the delay is roughly double the value you set.
-Seek discards only what is still in the Pulse shim; audio already committed to the device plays out.
+Seek discards only what is still in the Soloist ALSA shim; audio already committed to the device plays out.
 Lowering the setting shortens it; too low risks dropouts on a busy device.
 
 **Lossless needs a moment at the start of a track.**
@@ -229,7 +229,7 @@ Common cases:
 - **A Spotify row in a playlist does nothing, or the list jumps past it.** Queue playback is off by default. The row must be `soloist_connect`, not `spop`. Use **Convert playlist** on a saved list that still says `spop`. A paired session is required; if another device holds it the row is skipped unless remote play is on. If a conversion looks wrong, keep a copy of `/data/playlist/<name>` (URIs and titles, not an API key).
 - **The device does not appear in the Spotify app.** Check that the API key was saved, that the daemon is running, and that the device and phone are on the same network segment.
 - **Another source will not start while Spotify is connected.** Should not happen from 0.4.0 onwards. If it does, `journalctl -u volumio -f | grep -i soloist` around the moment you switch will show whether the device was released.
-- **Install failed with "Pulse shim ... is not in the plugin package".** The package was built without the libraries for this architecture. Report it, including the architecture reported by `dpkg --print-architecture`.
+- **Install failed with "Soloist ALSA shim ... is not in the plugin package".** The package was built without the libraries for this architecture. Report it, including the architecture reported by `dpkg --print-architecture`.
 
 When reporting a problem, **never post your API key, unredacted logs, crash reports or the contents of `/data/soloist`.**
 Redact before sharing. From 0.9.3, `ps` shows `nice-try-logsubmit` in place of the key about two seconds after Soloist starts, whether or not anything has played: the launcher preloads the shim, so its scrub runs at start. On 0.7.6 to 0.9.2 the scrub ran only once the first sound loaded the shim, so a daemon that had not played yet still showed the key. A log taken in the first two seconds, or from an older plugin that had not played, can contain the real key; revoke it on the Spotify dashboard if it was posted.
@@ -239,7 +239,7 @@ Redact before sharing. From 0.9.3, `ps` shows `nice-try-logsubmit` in place of t
 ## Licence and attribution
 
 This plugin is MIT licensed. See [LICENSE](LICENSE).
-The Pulse shim that plays through `pcm.volumio` is this project's own code, shipped as `alsa-lib/<arch>/libpulse.so.0`.
+The Soloist ALSA shim that plays through `pcm.volumio` is this project's own code, shipped as `alsa-lib/<arch>/libpulse.so.0`.
 
 Using Spotify Soloist means accepting the [Spotify Terms and Conditions of Use](https://www.spotify.com/legal/end-user-agreement/).
 Soloist is proprietary Spotify software and is downloaded from Spotify, not supplied by this plugin.

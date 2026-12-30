@@ -1,6 +1,6 @@
 FROM debian:bookworm
 
-# Build environment for the Pulse shim.
+# Build environment for the Soloist ALSA shim.
 #
 # Debian Bookworm armhf, matching Volumio 4's base, so the library links
 # against the same glibc the target has. This is the 32-bit userspace a Pi

@@ -103,11 +103,11 @@ Do not turn on **Let a queued track play on the active Spotify device** unless y
 ## How the audio path works
 
 ```
-Spotify app  ->  soloist daemon  ->  Pulse shim  ->  pcm.volumio  ->  ALSA chain / DSP  ->  DAC
+Spotify app  ->  soloist daemon  ->  Soloist ALSA shim  ->  pcm.volumio  ->  ALSA chain / DSP  ->  DAC
 ```
 
 Soloist has no ALSA backend of its own; it speaks PipeWire or PulseAudio.
-The plugin ships a private Pulse shim (`libpulse.so.0`) that implements the PulseAudio client calls Soloist uses, and points Soloist at it.
+The plugin ships a private Soloist ALSA shim (`libpulse.so.0`) that implements the PulseAudio client calls Soloist uses, and points Soloist at it.
 No PulseAudio daemon is installed, and nothing else on the system is changed.
 
 ### The private C library
@@ -181,7 +181,7 @@ A device left powered off past the expiry will refresh on its next start, provid
 
 **Skip and seek are not instant.**
 Volumio's ALSA chain buffers audio ahead of the DAC, and it applies the Output Buffer setting twice, so the delay is roughly double the value you set.
-Seek discards only what is still in the Pulse shim; audio already committed to the device plays out.
+Seek discards only what is still in the Soloist ALSA shim; audio already committed to the device plays out.
 Lowering the setting shortens it; too low risks dropouts on a busy device.
 
 **Lossless needs a moment at the start of a track.**
@@ -242,7 +242,7 @@ Common cases:
 - **A Spotify row in a playlist does nothing, or the list jumps past it.** Queue playback is off by default. The row must be `soloist_connect`, not `spop`. Use **Convert playlist** on a saved list that still says `spop`. A paired session is required; if another device holds it the row is skipped unless remote play is on. If a conversion looks wrong, keep a copy of `/data/playlist/<name>` (URIs and titles, not an API key).
 - **The device does not appear in the Spotify app.** Check that the API key was saved, that the daemon is running, and that the device and phone are on the same network segment.
 - **Another source will not start while Spotify is connected.** If it happens, `journalctl -u volumio -f | grep -i soloist` around the moment you switch will show whether the device was released.
-- **Install failed with "Pulse shim ... is not in the plugin package".** The package was built without the libraries for this architecture. Report it, including the architecture reported by `dpkg --print-architecture`.
+- **Install failed with "Soloist ALSA shim ... is not in the plugin package".** The package was built without the libraries for this architecture. Report it, including the architecture reported by `dpkg --print-architecture`.
 - **Install failed while downloading the private C library.** The player could not reach `deb.debian.org`. Check the network and install again.
 
 When reporting a problem, **never post your API key, unredacted logs, crash reports or the contents of `/data/soloist`.**
@@ -255,7 +255,7 @@ Say in the report that this is the Volumio 3 build.
 ## Licence and attribution
 
 This plugin is MIT licensed. See [LICENSE](LICENSE).
-The Pulse shim that plays through `pcm.volumio` is this project's own code, shipped as `alsa-lib/<arch>/libpulse.so.0`.
+The Soloist ALSA shim that plays through `pcm.volumio` is this project's own code, shipped as `alsa-lib/<arch>/libpulse.so.0`.
 
 Using Spotify Soloist means accepting the [Spotify Terms and Conditions of Use](https://www.spotify.com/legal/end-user-agreement/).
 Soloist is proprietary Spotify software and is downloaded from Spotify, not supplied by this plugin.
