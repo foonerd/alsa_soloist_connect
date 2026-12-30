@@ -1488,6 +1488,20 @@ flush_run(pa_operation *op)
     }
     shim_log("flush ring pcm=%d drop_unsafe=%d avail=%ld\n",
              s->pcm != NULL, s->drop_unsafe, (long)av);
+    /*
+     * A paused stream that is flushed is filled again next: it is how a
+     * client starts the next track on a stream it keeps. Without a device,
+     * and with a hand-over file named and not there, the card is tried
+     * here, once, as at the corked connect and for the same reason: what
+     * the client is told while it fills the stream goes by whether another
+     * program holds the card, and the last try can be as old as the
+     * stream. A card that is free is kept, open and not started, until the
+     * stream is told to play. A stream that waits to play is not tried
+     * here: its timer does the trying.
+     */
+    if (!s->want_running && !s->pcm && shim_yield_path_set() &&
+        !shim_yield_requested())
+        (void)shim_stream_acquire(s);
     shim_stream_set_output(s, 0);
     if (op->cb)
         ((pa_stream_success_cb_t)op->cb)(s, 1, op->userdata);
@@ -1564,8 +1578,9 @@ pa_stream_get_timing_info(pa_stream *s)
      * hand-over file named it is another's also while the last try of the
      * card found it held by another program: the player that owns the file
      * need not have written it, as after its own start while another
-     * source plays. The corked connect is such a try, so this is known
-     * before the fill. With no hand-over file named nobody has said that
+     * source plays. The corked connect is such a try, and so is the flush
+     * of a paused stream, so this is known before each fill. With no
+     * hand-over file named nobody has said that
      * the card comes back, and a held card is told with the count.
      *
      * Nothing else is changed: the count itself stands, what was written is

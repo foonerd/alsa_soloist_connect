@@ -344,6 +344,11 @@ card that was handed over:
   is given up as in step 1 if the file appears. A card that is held
   stays with its holder, and nothing is tried again until Soloist tells
   the stream to play.
+- A stream that Soloist keeps is tried again, once, each time Soloist
+  flushes it while it is paused and has no card: that is how Soloist
+  begins the next track, and the last try can be as old as the stream.
+  The try ends as the one at the connect does. A stream that waits to
+  play is not tried by a flush.
 - For as long as the last try found the card held, Soloist is told 0 for
   both positions, as in step 2, from before it fills the stream, and what
   it writes is kept and counted. Once Soloist has told the stream to
@@ -413,7 +418,8 @@ soloist-shim: pa_stream_write (further calls not logged)
 With a hand-over file named, and not there, the card is tried when the
 stream is connected: `pcm open`, or `pcm wait DEV holder=NAME` for a card
 that is held, follows `connect` at once, and with the card open the line
-after it reads `cork 0 pcm=1`.
+after it reads `cork 0 pcm=1`. The same line follows `flush ring pcm=0`
+of a paused stream.
 
 Every line the library can print:
 
@@ -723,7 +729,8 @@ of a hand-over; a close that does not return; the positions the client is told w
 the hand-over file is there and once the device is open; a start as
 Soloist makes it with a hand-over file named, on a card that another
 program holds until it lets go, on a free card that is opened at the
-connect and kept unstarted until the stream is told to play, and with no
+connect and kept unstarted until the stream is told to play, on a stream
+that gave the card up and is flushed and filled again, and with no
 hand-over file named; and, with the
 loop running
 as it runs under Soloist, the hand-over of a card that is idle, a pause

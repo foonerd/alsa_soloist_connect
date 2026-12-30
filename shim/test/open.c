@@ -479,6 +479,16 @@ told_to(pa_stream *stream, uint32_t paused)
     cork_run(operation);
 }
 
+/* The stream is flushed, as the loop does it. */
+static void
+flushed(pa_stream *stream)
+{
+    pa_operation *operation = shim_op_new(stream->c->api, flush_run);
+
+    operation->s = stream;
+    flush_run(operation);
+}
+
 /*
  * A start as Soloist makes it, with a hand-over file named and not there:
  * the stream is connected paused, paused once more, filled, and then told
@@ -493,6 +503,12 @@ told_to(pa_stream *stream, uint32_t paused)
  * A card that is free is opened at the connect and kept, not started and
  * given nothing, until the stream is told to play; no second open follows.
  * The client is told the positions as they are counted.
+ *
+ * A stream the client keeps is filled again after a flush: the next track
+ * as Soloist starts it is a pause, a flush, the fill, and the word to play.
+ * The flush of a paused stream without a device is the same try as the
+ * connect, with the same two ends. A flush tries nothing while the file is
+ * there, while the stream waits to play, and after the disconnect.
  *
  * With no hand-over file named the connect tries nothing, and a card that
  * is held when the stream is told to play is told with the count. With the
@@ -670,6 +686,137 @@ held_card(pa_context *context)
     closes_done();
     check("file there: the hand-over file is removed", unlink(path), 0);
 
+    /* A stream that had the card and gave it up at a hand-over. The file
+     * goes while another program still holds the card, and the next fill
+     * begins. */
+    check("kept stream: the other program has let go of the card", unlink(busy), 0);
+    stream = pa_stream_new(context, "kept stream", &spec, NULL);
+    check("kept stream: connect, paused",
+          pa_stream_connect_playback(stream, NULL, NULL, PA_STREAM_START_CORKED, NULL, NULL), 0);
+    told_to(stream, 1);
+    check("kept stream: write", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    told_to(stream, 0);
+    for (turn = 0; turn < 10000 && ring_readable(stream->rb); turn++)
+        io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("kept stream: the device runs", stream->pcm ? (int)snd_pcm_state(stream->pcm) : -1, SND_PCM_STATE_RUNNING);
+    told_to(stream, 1);
+    fd_path = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    check("kept stream: the hand-over file appears", fd_path >= 0, 1);
+    if (fd_path >= 0)
+        close(fd_path);
+    shim_stream_maybe_yield(stream);
+    check("kept stream, handed over: the device is closed", stream->pcm != NULL, 0);
+    closes_done();
+    fd = open(busy, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    check("kept stream: another program holds the card", fd >= 0, 1);
+    if (fd >= 0)
+        close(fd);
+    check("kept stream: the hand-over file goes", unlink(path), 0);
+    told_to(stream, 1);
+    said_begin();
+    flushed(stream);
+    said = said_end();
+    check("kept stream, flushed: the flush tried the card and found it held, said once", lines_starting(said, wait_line), 1);
+    check("kept stream, flushed: the stream has no device", stream->pcm != NULL, 0);
+    check("kept stream, flushed: nothing is tried again while the stream is paused", wait_set(stream), -1);
+    check("kept stream: the fill", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    told = pa_stream_get_timing_info(stream);
+    check("kept stream, filled: the write position told is 0", told->write_index, 0);
+    check("kept stream, filled: the read position told is 0", told->read_index, 0);
+    check("kept stream, filled: the count stands", stream->timing.write_index, sizeof(samples));
+    check("kept stream, filled: what was written is kept", ring_readable(stream->rb), sizeof(samples));
+    check("kept stream, filled: the fill sets no timer", wait_set(stream), -1);
+    said_begin();
+    told_to(stream, 0);
+    said = said_end();
+    check("kept stream, told to play: the wait is not said a second time", lines_starting(said, wait_line), 0);
+    check("kept stream, told to play: the stream has no device", stream->pcm != NULL, 0);
+    check("kept stream, told to play: the first wait is set", wait_set(stream), 50);
+    told = pa_stream_get_timing_info(stream);
+    check("kept stream, told to play: the write position told is 0", told->write_index, 0);
+    check("kept stream, told to play: the read position told is 0", told->read_index, 0);
+
+    /* A flush while the stream waits to play is no try of its own. */
+    turn = (unsigned)stream->busy_waits;
+    said_begin();
+    flushed(stream);
+    said = said_end();
+    check("kept stream, flushed while it waits: the card is not tried", (unsigned)stream->busy_waits, turn);
+    check("kept stream, flushed while it waits: nothing is said of the card", lines_with(said, "pcm wait") + lines_with(said, "pcm open"), 0);
+    check("kept stream, flushed while it waits: the wait stands", wait_set(stream), 50);
+    check("kept stream: the fill after it", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+
+    /* The other program lets go: the stream's timer opens the device. */
+    check("kept stream: the other program lets go", unlink(busy), 0);
+    said_begin();
+    timer_due(context, stream);
+    said = said_end();
+    check("kept stream, let go: the device is open", stream->pcm != NULL, 1);
+    check("kept stream, let go: the open is said", lines_starting(said, open_line), 1);
+    told = pa_stream_get_timing_info(stream);
+    check("kept stream, let go: the write position told is all that was written", told->write_index, sizeof(samples));
+    for (turn = 0; turn < 10000 && ring_readable(stream->rb); turn++)
+        io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("kept stream: the device took what was kept", ring_readable(stream->rb), 0);
+    check("kept stream: the device runs again", stream->pcm ? (int)snd_pcm_state(stream->pcm) : -1, SND_PCM_STATE_RUNNING);
+
+    /* The same stream gives the card up once more. The file goes and the
+     * card is free when the next fill begins: the flush opens the device
+     * and keeps it. */
+    told_to(stream, 1);
+    fd_path = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    check("kept stream: the hand-over file appears again", fd_path >= 0, 1);
+    if (fd_path >= 0)
+        close(fd_path);
+    shim_stream_maybe_yield(stream);
+    check("kept stream, handed over again: the device is closed", stream->pcm != NULL, 0);
+    closes_done();
+    told_to(stream, 1);
+    said_begin();
+    flushed(stream);
+    said = said_end();
+    check("kept stream, the file there: the flush does not try the card", lines_with(said, "pcm wait") + lines_with(said, "pcm open"), 0);
+    check("kept stream, the file there: the stream has no device", stream->pcm != NULL, 0);
+    check("kept stream: the hand-over file goes again", unlink(path), 0);
+    said_begin();
+    flushed(stream);
+    said = said_end();
+    check("kept stream, free card: the flush opens the device", stream->pcm != NULL, 1);
+    check("kept stream, free card: the open is said, once", lines_starting(said, open_line), 1);
+    check("kept stream, free card: no timer is set", wait_set(stream), -1);
+    check("kept stream, free card: the fill", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    for (turn = 0; turn < 8; turn++)
+        io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("kept stream, free card, filled: the device is given nothing while the stream is paused", ring_readable(stream->rb), sizeof(samples));
+    check("kept stream, free card, filled: the device has not started", stream->pcm ? (int)snd_pcm_state(stream->pcm) : -1, SND_PCM_STATE_PREPARED);
+    told = pa_stream_get_timing_info(stream);
+    check("kept stream, free card, filled: the write position told is the count", told->write_index, sizeof(samples));
+    check("kept stream, free card, filled: the read position told", told->read_index, 0);
+    said_begin();
+    told_to(stream, 0);
+    said = said_end();
+    check("kept stream, free card, told to play: no second open", lines_with(said, "pcm open"), 0);
+    for (turn = 0; turn < 10000 && ring_readable(stream->rb); turn++)
+        io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("kept stream, free card: the device took what was written", ring_readable(stream->rb), 0);
+    check("kept stream, free card: the device runs", stream->pcm ? (int)snd_pcm_state(stream->pcm) : -1, SND_PCM_STATE_RUNNING);
+
+    /* After the disconnect a flush opens nothing. */
+    told_to(stream, 1);
+    check("kept stream: disconnect", pa_stream_disconnect(stream), 0);
+    closes_done();
+    said_begin();
+    flushed(stream);
+    said = said_end();
+    check("kept stream, disconnected: a flush opens no device", stream->pcm != NULL, 0);
+    check("kept stream, disconnected: nothing is said of the card", lines_with(said, "pcm wait") + lines_with(said, "pcm open"), 0);
+    pa_stream_unref(stream);
+    closes_done();
+    fd = open(busy, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    check("kept stream: another program holds the card at the end", fd >= 0, 1);
+    if (fd >= 0)
+        close(fd);
+
     /* No hand-over file is named, and the card is held. */
     unsetenv("APULSE_YIELD_PATH");
     stream = pa_stream_new(context, "held card, no file named", &spec, NULL);
@@ -680,6 +827,11 @@ held_card(pa_context *context)
     check("no file named: the connect does not try the card", lines_with(said, "pcm "), 0);
     check("no file named: the stream has no device", stream->pcm != NULL, 0);
     told_to(stream, 1);
+    said_begin();
+    flushed(stream);
+    said = said_end();
+    check("no file named: a flush does not try the card", lines_with(said, "pcm wait") + lines_with(said, "pcm open"), 0);
+    check("no file named, flushed: the stream has no device", stream->pcm != NULL, 0);
     check("no file named: write", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
     told = pa_stream_get_timing_info(stream);
     check("no file named, filled: the write position told is the count", told->write_index, sizeof(samples));
