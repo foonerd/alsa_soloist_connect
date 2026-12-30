@@ -304,7 +304,13 @@ io_cb(pa_mainloop_api *a, pa_io_event *e, int fd, pa_io_event_flags_t events,
     (void)e;
     (void)fd;
     shim_stream_maybe_yield(s);
-    if (!s->pcm)
+    /*
+     * A device that was found dead is taken away on the loop's next turn,
+     * and the loop may call here once more in the turn that found it: a
+     * device can report room beside its error. Nothing is written to it;
+     * what the library holds is for the device that follows.
+     */
+    if (!s->pcm || s->reopen_due)
         return;
     if (!(events & (PA_IO_EVENT_INPUT | PA_IO_EVENT_OUTPUT)))
         return;

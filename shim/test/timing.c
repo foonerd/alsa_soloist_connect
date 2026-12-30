@@ -1690,6 +1690,21 @@ dead_device_cases(pa_context *context)
     check("emptied before its timer: paused, nothing tries the card again", open_calls - opens, 1);
     dead_device_end(stream);
 
+    /* A device is found dead with audio in the library, and the loop calls
+     * the stream's output callback in the same turn: the device reported
+     * room beside its error. Nothing is written to a device that is about
+     * to be taken away; what the library holds is for the one that
+     * follows. */
+    stream = dead_device_stream(context, "found dead, room reported beside the error");
+    device_dies(context, stream);
+    pcm_avail = 1024;
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT | PA_IO_EVENT_ERROR, stream);
+    pcm_avail = 0;
+    check("room beside the error: nothing is written to the device that is taken away",
+          ring_readable(stream->rb), stream->attr.tlength);
+    run_reopen(context, stream);
+    dead_device_end(stream);
+
     /* The device died while the stream played, and the client pauses and
      * empties the stream, as Soloist does in one moment at a track change,
      * while the close of the dead device is still on its way. The pause
