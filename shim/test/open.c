@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <sched.h>
+#include <sys/stat.h>
 #include <time.h>
 
 static unsigned checks;
@@ -1360,6 +1361,123 @@ first_write(pa_threaded_mainloop *mainloop, pa_context *context, const char *pat
     setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
 }
 
+/* The bytes in a file; -1 when it is not there. */
+static long
+bytes_in(const char *path)
+{
+    struct stat st;
+
+    return stat(path, &st) == 0 ? (long)st.st_size : -1;
+}
+
+/*
+ * A device whose descriptor hangs up while the device itself goes on: the
+ * far end has gone, and the device says so through its descriptor alone.
+ * Its prepare succeeds and recovers nothing, and the descriptor reports the
+ * error at every look, whatever is polled for. The loop must not turn on
+ * it with a prepare at every turn, and the stream has a device that works
+ * once there is one again. Twice: with nothing to play, and with audio in
+ * the library. Called with the loop running.
+ */
+static void
+descriptor_hung_up(pa_threaded_mainloop *mainloop, pa_context *context)
+{
+    static const int16_t samples[2 * 8192];
+    const struct timespec settle = {0, 100 * 1000 * 1000};
+    const struct timespec watch = {0, 500 * 1000 * 1000};
+    const struct timespec step = {0, 20 * 1000 * 1000};
+    char hang[] = "/tmp/shim-open-test-XXXXXX";
+    char count[] = "/tmp/shim-open-test-XXXXXX";
+    char text[400];
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
+    pa_stream *stream;
+    double wall, processor;
+    size_t left;
+    long before, prepares;
+    int fd, playing, state = -1, healthy, waited;
+
+    fd = mkstemp(hang);
+    check("hung up: the name of the file is made", fd >= 0, 1);
+    if (fd < 0)
+        return;
+    close(fd);
+    check("hung up: the file is not there at the start", unlink(hang), 0);
+    fd = mkstemp(count);
+    check("hung up: the file for the count is made", fd >= 0, 1);
+    if (fd < 0)
+        return;
+    close(fd);
+    snprintf(text, sizeof(text),
+             "pcm.hung48 { type shim_fixed  rate 48000  period 1024  periods 8"
+             "  hangs_up_when \"%s\"  prepares_counted_in \"%s\" }\n", hang, count);
+    check("hung up: the device is added", add_config(text), 0);
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:hung48", 1);
+
+    for (playing = 0; playing < 2; playing++)
+    {
+        pa_threaded_mainloop_lock(mainloop);
+        stream = pa_stream_new(context, playing ? "hung up, playing" : "hung up, idle", &spec, NULL);
+        check("hung up: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+        check("hung up: the device is open", stream->pcm != NULL, 1);
+        if (playing)
+            check("hung up: write", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+        pa_threaded_mainloop_unlock(mainloop);
+        nanosleep(&settle, NULL);
+
+        before = bytes_in(count);
+        fd = open(hang, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        check("hung up: the file appears", fd >= 0, 1);
+        if (fd >= 0)
+            close(fd);
+        wall = clock_ms(CLOCK_MONOTONIC);
+        processor = clock_ms(CLOCK_PROCESS_CPUTIME_ID);
+        nanosleep(&watch, NULL);
+        wall = clock_ms(CLOCK_MONOTONIC) - wall;
+        processor = clock_ms(CLOCK_PROCESS_CPUTIME_ID) - processor;
+        prepares = bytes_in(count) - before;
+        printf("%s: %ld prepares and %.0f ms of processor time in %.0f ms with the descriptor hung up\n",
+               playing ? "hung up, playing" : "hung up, idle", prepares, processor, wall);
+        check(playing ? "hung up, playing: the loop does not turn on it" : "hung up, idle: the loop does not turn on it",
+              processor * 2 < wall, 1);
+        check(playing ? "hung up, playing: the device is not prepared at every turn"
+                      : "hung up, idle: the device is not prepared at every turn",
+              prepares <= 60, 1);
+
+        /* The far end is back: a device opened from now on is whole. */
+        check("hung up: the file is removed", unlink(hang), 0);
+        for (waited = 0, healthy = 0; !healthy && waited < 3000; waited += 20)
+        {
+            nanosleep(&step, NULL);
+            before = bytes_in(count);
+            nanosleep(&step, NULL);
+            pa_threaded_mainloop_lock(mainloop);
+            healthy = stream->pcm != NULL && bytes_in(count) == before;
+            pa_threaded_mainloop_unlock(mainloop);
+        }
+        check(playing ? "hung up, playing: with the far end back the stream has a device that is left in peace"
+                      : "hung up, idle: with the far end back the stream has a device that is left in peace",
+              healthy, 1);
+        pa_threaded_mainloop_lock(mainloop);
+        check("hung up: write with the far end back", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+        pa_threaded_mainloop_unlock(mainloop);
+        left = taken_by_the_device(mainloop, stream, &state);
+        check(playing ? "hung up, playing: with the far end back the device took what was written"
+                      : "hung up, idle: with the far end back the device took what was written",
+              left, 0);
+        check(playing ? "hung up, playing: with the far end back the device runs"
+                      : "hung up, idle: with the far end back the device runs",
+              state, SND_PCM_STATE_RUNNING);
+
+        pa_threaded_mainloop_lock(mainloop);
+        check("hung up: disconnect", pa_stream_disconnect(stream), 0);
+        pa_stream_unref(stream);
+        pa_threaded_mainloop_unlock(mainloop);
+        closes_done();
+    }
+    unlink(count);
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
+}
+
 /*
  * The library holds the card and has nothing to do: the stream is told to
  * play and nothing is written, so the device does not wake the loop. The
@@ -1436,6 +1554,7 @@ idle_hand_over(pa_threaded_mainloop *mainloop, pa_context *context)
 
     paused_on_a_stopped_device(mainloop, context, path);
     first_write(mainloop, context, path);
+    descriptor_hung_up(mainloop, context);
 
     pa_threaded_mainloop_stop(mainloop);
     closes_done();

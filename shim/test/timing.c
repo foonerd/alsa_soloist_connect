@@ -42,6 +42,13 @@ __wrap_snd_pcm_avail(snd_pcm_t *pcm)
     return pcm_avail;
 }
 
+/* The device of these tests has no descriptor of its own to ask. */
+int __wrap_snd_pcm_poll_descriptors_count(snd_pcm_t *pcm)
+{
+    (void)pcm;
+    return 0;
+}
+
 /*
  * A playback PCM may hand out a descriptor that polls for input: the
  * descriptor of dmix is a timer, and a tick on it is reported to the caller

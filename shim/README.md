@@ -445,6 +445,7 @@ Every line the library can print:
 | `underflow after N ms, pcm STATE delay=D` | the dry spell was real; Soloist has been told, once, `N` ms after the ring ran dry |
 | `poll error, pcm XRUN` | the card underran; recovered with one prepare, position held |
 | `avail ERR` / `writei ERR, avail=N` | an ALSA error on the I/O path; recovered with one prepare |
+| `pcm prepared, its descriptor still in error` | the prepare succeeded and the card's descriptor reports an error all the same: the far end of the device has gone. The handle is dead; `pcm dead, reopen scheduled` follows |
 | `pcm prepare failed` / `pcm dead, reopen scheduled` | the handle is dead; closed and reopened away from the I/O thread. If the hand-over file is there at that moment, `pcm close handed off keep=1` stands in the place of `pcm dead, reopen scheduled`: the dead handle is given up as at any hand-over, see [Sharing the card](#sharing-the-card-with-another-player) |
 | `pcm close handed off keep=1` | the card was released on request, position held; `keep=0` on disconnect |
 | `stream disconnect` | Soloist closed the stream |
@@ -523,6 +524,10 @@ rely on is the same for both.
   again. A poll error on the descriptor goes through the same recovery
   as any underrun: position sampled, clock frozen, one prepare, a line
   in the diag. The next unpaused write restarts a `PREPARED` device.
+  After the prepare the descriptor is asked once more. One that reports
+  an error all the same is not the descriptor of a device that ran and
+  stopped: the device is dead, closed, and opened again by the stream's
+  timer, and the loop is not woken by it at every turn.
 - `pa_stream_write` accepts a short prefix when the ring cannot take the
   whole buffer. Soloist writes 32 KiB and will not uncork if the call
   fails.
@@ -750,7 +755,11 @@ as it runs under Soloist, the hand-over of a card that is idle, a pause
 on a device that has stopped, and the first write to a device that does
 not say it is ready before it has started: after the open, by the
 client's call and by the stream's timer, after a recovery with no
-further call of the client, and after a hand-over.
+further call of the client, and after a hand-over; and a device whose
+descriptor hangs up while its prepare succeeds, before it has started
+and while it runs: the loop does not turn on it, the device is not
+prepared at every turn, and the stream has a device that plays once the
+far end is back.
 
 CI runs them in the same container on every push, and once more under
 the address sanitizer, which stops a test at the first use of memory

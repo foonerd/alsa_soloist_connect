@@ -208,6 +208,40 @@ shim_stream_set_output(pa_stream *s, int enable)
     s->out_enabled = enable;
 }
 
+/*
+ * Whether a descriptor of the device reports an error now. Each is polled
+ * for nothing, where only an error is reported, and the device says what
+ * that means, one descriptor at a time as the loop asks it.
+ */
+static int
+stream_descriptor_error(pa_stream *s)
+{
+    struct pollfd *fds;
+    int nfds, k, bad = 0;
+
+    nfds = snd_pcm_poll_descriptors_count(s->pcm);
+    if (nfds <= 0)
+        return 0;
+    fds = calloc((size_t)nfds, sizeof(*fds));
+    if (!fds)
+        return 0;
+    if (snd_pcm_poll_descriptors(s->pcm, fds, (unsigned int)nfds) == nfds) {
+        for (k = 0; k < nfds; k++)
+            fds[k].events = 0;
+        if (poll(fds, (nfds_t)nfds, 0) >= 0)
+            for (k = 0; k < nfds && !bad; k++) {
+                unsigned short revents = 0;
+
+                if (snd_pcm_poll_descriptors_revents(s->pcm, &fds[k], 1,
+                                                     &revents) == 0 &&
+                    (revents & ~(POLLOUT | POLLIN)))
+                    bad = 1;
+            }
+    }
+    free(fds);
+    return bad;
+}
+
 static int
 stream_prepare(pa_stream *s)
 {
@@ -236,6 +270,18 @@ stream_prepare(pa_stream *s)
         s->underflow_sent = 1;
         if (s->underflow_cb)
             s->underflow_cb(s, s->underflow_cb_userdata);
+        return -1;
+    }
+    /*
+     * A prepare recovers a device that ran and stopped, and its descriptor
+     * is in order after it. One that reports an error all the same is not
+     * the descriptor of such a device: the far end has gone, and the loop
+     * would be woken by it at every turn, with a prepare each time that
+     * recovers nothing. The device is dead.
+     */
+    if (stream_descriptor_error(s)) {
+        shim_log("pcm prepared, its descriptor still in error\n");
+        shim_stream_set_output(s, 0);
         return -1;
     }
     /*

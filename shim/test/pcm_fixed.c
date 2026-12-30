@@ -24,6 +24,15 @@
  *          a path; the device is not opened for as long as a file of that
  *          name is there: the open finds it busy, as the open of a card
  *          does that another program holds
+ * hangs_up_when
+ *          a path; once a file of that name is there the device's
+ *          descriptor is hung up, for good: it reports an error whatever
+ *          is polled for, as the descriptor of a device does whose far end
+ *          has gone. The device itself goes on as before, and its prepare
+ *          succeeds
+ * prepares_counted_in
+ *          a path; one byte is added to the file of that name each time
+ *          the device is prepared
  *
  * Two channels of S16.
  */
@@ -42,8 +51,25 @@ struct fixed {
     snd_pcm_ioplug_t io;
     snd_pcm_uframes_t taken;
     char *close_waits_for;
+    char *hangs_up_when;
+    char *prepares_counted_in;
+    int far_end;
     int quiet;
 };
+
+/*
+ * The descriptor of a device that can hang up is one end of a pipe, and the
+ * device holds the other. The byte in the pipe keeps the descriptor ready;
+ * with the far end closed it is hung up, and nothing brings it back.
+ */
+static void
+fixed_far_end(struct fixed *f)
+{
+    if (f->far_end < 0 || access(f->hangs_up_when, F_OK) != 0)
+        return;
+    close(f->far_end);
+    f->far_end = -1;
+}
 
 /* The descriptor of a quiet device is ready from its start to its stop. */
 static void
@@ -84,6 +110,12 @@ fixed_poll_revents(snd_pcm_ioplug_t *io, struct pollfd *pfd, unsigned int nfds,
     *revents = pfd[0].revents;
     if (f->quiet)
         *revents = (pfd[0].revents & POLLIN) ? POLLOUT : 0;
+    if (f->hangs_up_when)
+    {
+        *revents = (unsigned short)(((pfd[0].revents & POLLIN) ? POLLOUT : 0) |
+                                    (pfd[0].revents & (POLLERR | POLLHUP | POLLNVAL)));
+        fixed_far_end(f);
+    }
     return 0;
 }
 
@@ -113,10 +145,28 @@ static int
 fixed_prepare(snd_pcm_ioplug_t *io)
 {
     struct fixed *f = io->private_data;
+    int fd;
 
+    if (f->prepares_counted_in &&
+        (fd = open(f->prepares_counted_in, O_WRONLY | O_APPEND | O_CLOEXEC)) >= 0)
+    {
+        (void)!write(fd, "p", 1);
+        close(fd);
+    }
     f->taken = 0;
     fixed_ready(f, 0);
     return 0;
+}
+
+static void
+fixed_free(struct fixed *f)
+{
+    if (f->far_end >= 0)
+        close(f->far_end);
+    free(f->close_waits_for);
+    free(f->hangs_up_when);
+    free(f->prepares_counted_in);
+    free(f);
 }
 
 static int
@@ -129,8 +179,7 @@ fixed_close(snd_pcm_ioplug_t *io)
         nanosleep(&step, NULL);
     if (io->poll_fd >= 0)
         close(io->poll_fd);
-    free(f->close_waits_for);
-    free(f);
+    fixed_free(f);
     return 0;
 }
 
@@ -177,7 +226,9 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
     snd_config_iterator_t i, next;
     long rate = 48000, period = 1024, periods = 8, quiet = 0;
     const char *close_waits_for = NULL, *busy_while = NULL;
+    const char *hangs_up_when = NULL, *prepares_counted_in = NULL;
     struct fixed *f;
+    int ends[2];
     int err;
 
     snd_config_for_each(i, next, conf)
@@ -201,6 +252,10 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
             continue;
         if (!strcmp(id, "busy_while") && snd_config_get_string(n, &busy_while) == 0)
             continue;
+        if (!strcmp(id, "hangs_up_when") && snd_config_get_string(n, &hangs_up_when) == 0)
+            continue;
+        if (!strcmp(id, "prepares_counted_in") && snd_config_get_string(n, &prepares_counted_in) == 0)
+            continue;
         SNDERR("shim_fixed: unknown or malformed field %s", id);
         return -EINVAL;
     }
@@ -208,15 +263,20 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
         return -EINVAL;
     if (rate < 1 || rate > 768000 || period < 1 || period > 65536 || periods < 2 || periods > 64)
         return -EINVAL;
+    if (quiet && hangs_up_when)
+        return -EINVAL;
     if (busy_while && access(busy_while, F_OK) == 0)
         return -EBUSY;
 
     f = calloc(1, sizeof(*f));
     if (!f)
         return -ENOMEM;
-    if (close_waits_for && !(f->close_waits_for = strdup(close_waits_for)))
+    f->far_end = -1;
+    if ((close_waits_for && !(f->close_waits_for = strdup(close_waits_for))) ||
+        (hangs_up_when && !(f->hangs_up_when = strdup(hangs_up_when))) ||
+        (prepares_counted_in && !(f->prepares_counted_in = strdup(prepares_counted_in))))
     {
-        free(f);
+        fixed_free(f);
         return -ENOMEM;
     }
     f->io.version = SND_PCM_IOPLUG_VERSION;
@@ -227,22 +287,32 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
     /* Always ready to be written to, unless it is quiet until started. */
     if (f->quiet)
         f->io.poll_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    else if (f->hangs_up_when)
+    {
+        f->io.poll_fd = -1;
+        if (pipe(ends) == 0)
+        {
+            fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+            fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+            f->io.poll_fd = ends[0];
+            f->far_end = ends[1];
+            (void)!write(f->far_end, "r", 1);
+        }
+    }
     else
         f->io.poll_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
-    f->io.poll_events = f->quiet ? POLLIN : POLLOUT;
+    f->io.poll_events = (f->quiet || f->hangs_up_when) ? POLLIN : POLLOUT;
     if (f->io.poll_fd < 0)
     {
         err = -errno;
-        free(f->close_waits_for);
-        free(f);
+        fixed_free(f);
         return err;
     }
     err = snd_pcm_ioplug_create(&f->io, name, stream, mode);
     if (err < 0)
     {
         close(f->io.poll_fd);
-        free(f->close_waits_for);
-        free(f);
+        fixed_free(f);
         return err;
     }
     err = fixed_constrain(f, (unsigned int)rate, (unsigned int)period, (unsigned int)periods);
