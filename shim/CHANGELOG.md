@@ -2,7 +2,7 @@
 
 All notable changes to the Soloist ALSA shim, `libpulse.so.0` for Spotify Soloist on ALSA. The format follows Keep a Changelog; versions follow Semantic Versioning. Each version is a release `shim-v<version>` on this repository; the Volumio plugin pins one of them and has its own changelog.
 
-## Unreleased
+## [0.2.15] - 2026-12-30
 
 - **The wait for a close goes by the clock.** At a flush the library waits up to 50 ms for a close that is still on its way before it tries the card. The wait counted its sleeps of a millisecond, and a sleep that a signal cut short counted as a whole one: with many signals the wait ended before its time, as it does for a close that stays away, and the flush did not try the card. The wait is now the time that has passed.
 - **Nothing is written to a device that is being taken away.** A device that is found dead is taken from its stream on the loop's next turn. In the turn that found it the loop could still call the stream's output callback, when the device had reported room to write beside its error, and a device that still took writes was given up to two periods of the audio the library held. That audio was lost with the device. The callback now leaves such a device alone, and what the library holds is kept for the device that follows.
