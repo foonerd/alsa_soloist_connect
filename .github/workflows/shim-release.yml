@@ -6,8 +6,7 @@ name: shim release
 # archives each payload and publishes one GitHub release carrying the three
 # archives and the three bare libraries with their digests. The build writes
 # out/ and dist/ and nothing else; a step fails the run if it did. Run by
-# hand it builds everything and publishes nothing. The plugin's own release
-# train is release.yml; it takes its shim from one of these releases.
+# hand it builds everything and publishes nothing.
 on:
   push:
     tags: ["shim-v*"]
@@ -88,8 +87,8 @@ jobs:
             printf 'One archive per userspace, each holding `libpulse.so.0`, `SOURCE_REVISION` and `LICENSE`: `amd64` (x86_64), `arm64` (aarch64), `armhf` (armv7l). The same library is also here on its own as `libpulse-<arch>.so.0`, to be saved as `libpulse.so.0`. `SHA256SUMS` carries the digest of every file. The contract, the environment and how to install it on any Linux are in `shim/README.md`; the changes in `shim/CHANGELOG.md`.\n'
             cat .github/release-footer.md
           } > dist/notes.md
-      # Published as a pre-release, as the plugin is: promoted by hand once
-      # it has been through the device checks
+      # Published as a pre-release: promoted by hand once it has been
+      # through the device checks
       # (gh release edit <tag> --prerelease=false).
       - uses: softprops/action-gh-release@v3
         with:

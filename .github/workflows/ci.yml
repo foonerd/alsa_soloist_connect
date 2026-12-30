@@ -8,60 +8,12 @@ on:
 permissions:
   contents: read
 
-# Two plugin trees come out of this repository: soloist_connect/ for the
-# Volumio 4 main line, and the same source with buster/plugin/ laid over it
-# for the best effort Volumio 3 build. The check runs on the Node each target
-# ships; the shell lint runs on the bare runner; package.sh zips each tree as
-# git holds it and refuses a tree that names the other target. The shim is
-# compiled for amd64 in its Debian 12 container so a change under shim/ is
-# built before it is tagged; the three architectures are shim-release.yml's.
+# The shim is compiled for amd64 in its Debian 12 container on every push and
+# pull request, its regression tests run in the same container, and the
+# result is archived as a release would be, so a change under shim/ is built
+# and tested before it is tagged. The build may write out/ and dist/ and
+# nothing else. The three architectures are shim-release.yml's.
 jobs:
-  check:
-    name: node ${{ matrix.node }} check and tests
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        node: [14, 20]
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v7
-        with:
-          node-version: ${{ matrix.node }}
-      - run: scripts/check.sh
-
-  shell:
-    name: shell lint
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      # SC2034, an unused variable in the main tree's setup-glibc.sh, predates
-      # this lint; the main tree is not changed for a lint.
-      - run: shellcheck -S warning -e SC2034 soloist_connect/*.sh
-      - run: shellcheck -S warning buster/plugin/*.sh scripts/*.sh
-
-  package:
-    name: ${{ matrix.target }} zip
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [bookworm, buster]
-    steps:
-      - uses: actions/checkout@v7
-      - run: scripts/shim-release.sh fetch dist/shim
-      - run: scripts/package.sh ${{ matrix.target }} --shim dist/shim
-      - name: The zip carries no modules, lockfile or nested zip
-        run: |
-          unzip -Z1 dist/soloist_connect-*.zip | tee /dev/stderr | ( ! grep -E 'node_modules/|package-lock\.json|\.zip$' )
-      - uses: actions/upload-artifact@v7
-        with:
-          name: plugin-${{ matrix.target }}
-          path: dist/*.zip
-          if-no-files-found: error
-
   shim:
     name: shim amd64 library
     runs-on: ubuntu-24.04
@@ -85,3 +37,10 @@ jobs:
         run: |
           stray=$(git status --porcelain --ignored | grep -v -x -e '!! out/' -e '!! dist/' || true)
           [ -z "$stray" ] || { echo "the build wrote outside out/ and dist/:" >&2; echo "$stray" >&2; exit 1; }
+
+  shell:
+    name: shell lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck -S warning scripts/*.sh docker/*.sh build-matrix.sh
