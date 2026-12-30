@@ -2,6 +2,10 @@
 
 All notable changes to the Soloist ALSA shim, `libpulse.so.0` for Spotify Soloist on ALSA. The format follows Keep a Changelog; versions follow Semantic Versioning. Each version is a release `shim-v<version>` on this repository; the Volumio plugin pins one of them and has its own changelog.
 
+## Unreleased
+
+- **A pause just after a device died no longer leaves the stream refusing the card.** After a device died under a stream the library waits for the stream's timer to open it again, 50 ms later, and until that timer nothing else is a try. A pause inside those 50 ms took the timer away and left the wait standing, with nothing to end it. The flush before the next fill then tried nothing: a card that another program held was not known to be held, Soloist was told the count of what it wrote, and it stayed at `buffering` as it did before 0.2.14. The resume did not open the card at once either, but through a new timer 50 ms later. The same held for a stream that was paused when its device died and was paused once more before its timer. A pause now ends the wait with the timer: the stream is a paused stream without a card, and its next flush or its resume is the try.
+
 ## [0.2.14] - 2026-12-30
 
 - **A dry ring no longer turns the loop on `dmix`.** When the ring ran dry the library stopped polling the device for room to write and kept every other event the device had asked for. A playback PCM may poll its descriptor for input: `dmix` polls a timer and reports a tick as room to write. That descriptor stayed in the poll set and stayed ready, so the loop turned without a pause for as long as nothing was written. It was reported on `dmix` as sound that stops seven to eight seconds into each track. With output off no descriptor of the device is polled; polling starts again with the next write, pause or resume. A device that polls for output only is polled as before. New test `timing-idle`.

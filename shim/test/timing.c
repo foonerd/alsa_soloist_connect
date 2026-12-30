@@ -1084,6 +1084,7 @@ waiting_cases(pa_context *context)
     const struct timespec moment = {0, 5 * 1000 * 1000};
     const size_t one = sizeof(dead_piece);
     struct timeval when = {0, 0};
+    const pa_timing_info *told;
     pa_stream *stream;
     unsigned opens, k;
 
@@ -1216,6 +1217,78 @@ waiting_cases(pa_context *context)
     run_operation(stream, cork_run, 0);
     check("resume: told to play, the open is tried at once", open_calls - opens, 1);
     check("resume: the first wait is set", wait_set(stream), 50);
+    open_error = -ENOENT;
+    dead_device_end(stream);
+
+    /* The device died, and the stream is paused before the timer that opens
+     * it again came due. The pause takes that timer away, and the wait for
+     * it ends with it: the stream is a paused stream without a device, as
+     * after any pause. Told to play, it tries the card at once. */
+    stream = playing_stream(context, "waiting, died and then paused");
+    device_dies(context, stream);
+    run_reopen(context, stream);
+    check("died, paused: the device is closed", stream->pcm != NULL, 0);
+    check("died, paused: the first wait is set", wait_set(stream), 50);
+    run_operation(stream, cork_run, 1);
+    check("died, paused: the pause takes the timer away", stream->acquire_ev != NULL, 0);
+    check("died, paused: no reopen is waited for without its timer", stream->reopen_wait, 0);
+    open_error = -EBUSY;
+    opens = open_calls;
+    run_operation(stream, cork_run, 0);
+    check("died, paused, told to play: the open is tried at once", open_calls - opens, 1);
+    check("died, paused, told to play: the first wait is set", wait_set(stream), 50);
+    open_error = -ENOENT;
+    dead_device_end(stream);
+
+    /* The same, and the client flushes the paused stream to fill it for the
+     * next track while another program holds the card: the flush is the
+     * try, once, and the client is told 0 for both positions from before
+     * the fill. */
+    stream = playing_stream(context, "waiting, died, paused and flushed");
+    device_dies(context, stream);
+    run_reopen(context, stream);
+    run_operation(stream, cork_run, 1);
+    open_error = -EBUSY;
+    opens = open_calls;
+    run_operation(stream, flush_run, 0);
+    check("died, paused, flushed: the flush tries the card once", open_calls - opens, 1);
+    check("died, paused, flushed: the stream has no device", stream->pcm != NULL, 0);
+    check("died, paused, flushed: nothing is tried again while the stream is paused", stream->acquire_ev != NULL, 0);
+    for (k = 0; k < 4; k++)
+        check("died, paused, flushed: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    told = pa_stream_get_timing_info(stream);
+    check("died, paused, filled: the write position told is 0", told->write_index, 0);
+    check("died, paused, filled: the read position told is 0", told->read_index, 0);
+    check("died, paused, filled: the count stands", stream->timing.write_index, 4 * (int64_t)one);
+    check("died, paused, filled: what was written is kept", ring_readable(stream->rb), 4 * one);
+    check("died, paused, filled: the fill is no try", open_calls - opens, 1);
+    run_operation(stream, cork_run, 0);
+    check("died, paused, told to play after the fill: the card is tried once more", open_calls - opens, 2);
+    check("died, paused, told to play after the fill: the first wait is set", wait_set(stream), 50);
+    open_error = -ENOENT;
+    dead_device_end(stream);
+
+    /* The other order: the device dies under a paused stream, whose timer
+     * is to open it again, and the client pauses the stream once more
+     * before that timer came due, as Soloist repeats its calls. That pause
+     * takes the timer away like any other, and the flush is the try. */
+    stream = playing_stream(context, "waiting, paused, died and paused again");
+    run_operation(stream, cork_run, 1);
+    device_dies(context, stream);
+    run_reopen(context, stream);
+    check("paused, died: the device is closed", stream->pcm != NULL, 0);
+    check("paused, died: the timer that opens it again is set", wait_set(stream), 50);
+    run_operation(stream, cork_run, 1);
+    check("paused, died, paused again: the pause takes the timer away", stream->acquire_ev != NULL, 0);
+    open_error = -EBUSY;
+    opens = open_calls;
+    run_operation(stream, flush_run, 0);
+    check("paused, died, paused again: the flush tries the card once", open_calls - opens, 1);
+    check("paused, died, paused again: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    told = pa_stream_get_timing_info(stream);
+    check("paused, died, paused again, filled: the write position told is 0", told->write_index, 0);
+    check("paused, died, paused again, filled: the read position told is 0", told->read_index, 0);
+    check("paused, died, paused again, filled: the count stands", stream->timing.write_index, (int64_t)one);
     open_error = -ENOENT;
     dead_device_end(stream);
 }

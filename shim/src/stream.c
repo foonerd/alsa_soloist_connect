@@ -1405,10 +1405,20 @@ cork_run(pa_operation *op)
 
     shim_log("cork %d pcm=%d\n", (int)op->idx, s->pcm != NULL);
     if (op->idx) {
+        /*
+         * A pause takes the timer away, and the wait the timer was to end
+         * goes with it. After a device died the stream waits for its timer
+         * to open the device again, and until that timer nothing else is a
+         * try. Paused in that wait, the stream waits for nothing: it is a
+         * paused stream without a device, and the flush before the next
+         * fill, or the word to play, is its try, as after any pause. Left
+         * waiting with no timer to end the wait, it refused both.
+         */
         if (s->acquire_ev && s->c->api->time_free) {
             s->c->api->time_free(s->acquire_ev);
             s->acquire_ev = NULL;
         }
+        s->reopen_wait = 0;
         stream_reset_acquire(s);
         s->want_running = 0;
         stream_clock_freeze(s);

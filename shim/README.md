@@ -698,7 +698,10 @@ an audio device:
   then every 800 ms; what Soloist writes meanwhile is kept and is no
   try, and neither is a repeated call to play, with the card held by
   another program, after a device died and at a hand-over; with no timer
-  set the write is the try, and so is the resume after a pause);
+  set the write is the try, and so is the resume after a pause; a pause
+  before the timer of a device that died ends that wait, whichever of
+  the pause and the death came first, and the flush or the resume after
+  it is the try);
 - the loop's sleep (it waits until its next timer is due and does not
   turn without a pause while the timer is still ahead);
 - the first write (a device that has not started is written to on the
