@@ -450,7 +450,7 @@ Every line the library can print:
 | `poll error, pcm XRUN` | the card underran; recovered with one prepare, position held |
 | `avail ERR` / `writei ERR, avail=N` | an ALSA error on the I/O path; recovered with one prepare. `avail Broken pipe` is the card found run dry, and nothing is wrong: it is written at the end of a playlist, with the `underflow` line, and when a stream that was emptied (a seek, a track change) stayed paused for longer than the card holds audio and is then told to play. The card is prepared and the next audio plays |
 | `pcm prepared, its descriptor still in error` | the prepare succeeded and the card's descriptor reports an error all the same: the far end of the device has gone. The handle is dead; `pcm dead, reopen scheduled` follows |
-| `pcm prepare failed` / `pcm dead, reopen scheduled` | the handle is dead; closed and reopened away from the I/O thread. Under a stream that plays the stream's timer opens the card again, 50 ms later; a paused stream that is flushed opens it in that flush, once the close has returned. If the hand-over file is there at that moment, `pcm close handed off keep=1` stands in the place of `pcm dead, reopen scheduled`: the dead handle is given up as at any hand-over, see [Sharing the card](#sharing-the-card-with-another-player) |
+| `pcm prepare failed` / `pcm dead, reopen scheduled` | the handle is dead; closed and reopened away from the I/O thread. Under a stream that plays the stream's timer opens the card again, 50 ms later; a device that died within 800 ms of its open is waited for longer each time, 100, 200, 400 and then 800 ms, until one has stayed whole for 800 ms; a paused stream that is flushed opens it in that flush, once the close has returned. If the hand-over file is there at that moment, `pcm close handed off keep=1` stands in the place of `pcm dead, reopen scheduled`: the dead handle is given up as at any hand-over, see [Sharing the card](#sharing-the-card-with-another-player) |
 | `pcm close handed off keep=1` | the card was released on request, position held; `keep=0` on disconnect |
 | `stream disconnect` | Soloist closed the stream |
 | `pa_NAME` | a Pulse call Soloist made; the frequent ones log eight times, then `(further calls not logged)` |
@@ -539,6 +539,15 @@ rely on is the same for both.
   an error all the same is not the descriptor of a device that ran and
   stopped: the device is dead, closed, and opened again by the stream's
   timer, and the loop is not woken by it at every turn.
+- The timer that opens a dead device again is set for 50 ms. A device
+  that dies within 800 ms of its open was not whole, and the wait for the
+  next goes on where the last stood: 50, 100, 200, 400 and then 800 ms,
+  the waits of a device that is not opened, with a refused open in
+  between as one more step. A card that opens and dies for as long as
+  something is wrong with it is so opened no more than once in 800 ms
+  after the first four tries, and is tried within 800 ms of being whole
+  again. A device that has stayed whole for 800 ms ends this, and its
+  death is waited for 50 ms.
 - `pa_stream_write` accepts a short prefix when the ring cannot take the
   whole buffer. Soloist writes 32 KiB and will not uncork if the call
   fails.
@@ -775,7 +784,10 @@ an audio device:
 The fourteenth runs against ALSA itself, on a test device with no sound
 card behind it (`test/pcm_fixed.c`): the open at the device's own rate
 and at another; what is written about a device that is not opened, and
-how often; the waits between the tries; a device that dies in the moment
+how often; the waits between the tries; a device that opens and dies at
+once, which is waited for as one that is not opened, with a refused open
+in between as one more step, and from the first wait again once a device
+has stayed whole for 800 ms; a device that dies in the moment
 of a hand-over; a paused stream that is flushed with a dead device, which
 has the card open again, not started, when the flush returns, and plays
 what is then filled; a close that does not return; the positions the client is told while
@@ -793,8 +805,9 @@ client's call and by the stream's timer, after a recovery with no
 further call of the client, and after a hand-over; and a device whose
 descriptor hangs up while its prepare succeeds, before it has started
 and while it runs: the loop does not turn on it, the device is not
-prepared at every turn, and the stream has a device that plays once the
-far end is back.
+prepared at every turn, the devices that are opened in that time and die
+at once are opened less and less often, and the stream has a device that
+plays once the far end is back.
 
 CI runs them in the same container on every push, and once more under
 the address sanitizer, which stops a test at the first use of memory

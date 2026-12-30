@@ -591,6 +591,36 @@ keep_alsa(const char *file, int line, const char *fn, int err, const char *fmt,
     va_end(ap);
 }
 
+/*
+ * A device that dies within this long of its open was not whole. It is the
+ * longest wait of the row, so a device that keeps dying is opened no more
+ * often than that wait allows, however long each one lasts.
+ */
+#define PCM_WHOLE_MS 800
+
+/* The device was opened now, at this step of the row of waits. */
+static void
+stream_opened_now(pa_stream *s)
+{
+    s->opened_attempts = s->acquire_attempts;
+    if (clock_gettime(CLOCK_MONOTONIC, &s->opened_at) != 0)
+        memset(&s->opened_at, 0, sizeof(s->opened_at));
+}
+
+/* 1 when the device the stream has was opened less than PCM_WHOLE_MS ago. */
+static int
+stream_opened_just_now(const pa_stream *s)
+{
+    struct timespec now;
+    int64_t ms;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+        return 0;
+    ms = ((int64_t)now.tv_sec - (int64_t)s->opened_at.tv_sec) * 1000 +
+         ((int64_t)now.tv_nsec - (int64_t)s->opened_at.tv_nsec) / 1000000;
+    return ms < PCM_WHOLE_MS;
+}
+
 static void
 stream_reset_acquire(pa_stream *s)
 {
@@ -916,8 +946,10 @@ stream_open_pcm(pa_stream *s)
     /*
      * The wait is over here and not before: a device that ALSA opens and
      * that then refuses the stream is still waited for, with the growing
-     * times between the tries.
+     * times between the tries. Where the row of waits stood is kept with
+     * the time of the open, for a device that dies at once.
      */
+    stream_opened_now(s);
     stream_reset_acquire(s);
     s->open_fail_said = 0;
     stream_watch_yield(s);
@@ -1100,10 +1132,18 @@ stream_hand_over(pa_stream *s)
  *
  * The file is looked at once. Whatever it does after that look, the stream
  * is left in one of the two states and never between them.
+ *
+ * The first try comes after the first wait of the row when the device had
+ * stayed whole. A device that died at once was not whole, and the row it
+ * was opened in goes on from where it stood: a card that opens and dies is
+ * tried less and less often, as a card that refuses the open is, and not
+ * at the first wait for as long as it does so.
  */
 static void
 stream_reopen_pcm(pa_stream *s)
 {
+    int step = 0;
+
     if (shim_yield_requested()) {
         if (s->pcm)
             stream_hand_over(s);
@@ -1112,12 +1152,15 @@ stream_reopen_pcm(pa_stream *s)
     stream_unwatch_yield(s);
     stream_detach_io(s);
     if (s->pcm) {
+        if (stream_opened_just_now(s))
+            step = s->opened_attempts;
         stream_abandon_pcm(s->pcm);
         s->pcm = NULL;
     }
     shim_stream_set_output(s, 0);
     s->reopen_wait = 1;
     stream_reset_acquire(s);
+    s->acquire_attempts = step;
     shim_log("pcm dead, reopen scheduled\n");
     shim_stream_schedule_acquire(s);
 }

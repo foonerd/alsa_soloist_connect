@@ -5,6 +5,7 @@
 #include <pulse/pulseaudio.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #define SHIM_EXPORT __attribute__((visibility("default")))
 
@@ -143,6 +144,10 @@ struct pa_stream {
     pa_time_event *acquire_ev;
     pa_time_event *yield_ev;
     int acquire_attempts;
+    /* When the device the stream has was opened, by the clock that does
+     * not jump, and the step of the row of waits it was opened at. */
+    struct timespec opened_at;
+    int opened_attempts;
     int busy_waits;
     int busy_wait_logged;
     int busy_fail_logged;

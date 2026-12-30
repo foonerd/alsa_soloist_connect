@@ -885,6 +885,105 @@ waits_grow(pa_context *context, const char *device, const char *name)
     setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
 }
 
+/* The stream's device was opened this long ago. */
+static void
+opened_ago(pa_stream *stream, long ms)
+{
+    clock_gettime(CLOCK_MONOTONIC, &stream->opened_at);
+    stream->opened_at.tv_sec -= ms / 1000;
+    stream->opened_at.tv_nsec -= (ms % 1000) * 1000000L;
+    if (stream->opened_at.tv_nsec < 0)
+    {
+        stream->opened_at.tv_sec -= 1;
+        stream->opened_at.tv_nsec += 1000000000L;
+    }
+}
+
+/*
+ * A device that ALSA opens and that dies in its first moments, with ALSA
+ * itself: the far end of the test device is gone for as long as a file is
+ * there, and the device opens all the same. It is waited for as a device
+ * is that is not opened: 50, 100, 200, 400 and then every 800 ms, and not
+ * every 50 ms for as long as it stays that way. An open that is refused in
+ * between is one more step of the same row. A device that dies within 800
+ * ms of its open has died at once; one that stayed whole for longer starts
+ * the row anew. The function that takes the dead device away is the one
+ * the I/O path defers for it.
+ */
+static void
+dies_at_once(pa_context *context)
+{
+    static const int expected[] = {50, 100, 200, 400, 800, 800, 800};
+    char hang[] = "/tmp/shim-open-test-XXXXXX";
+    char text[300];
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
+    pa_stream *stream;
+    char what[96];
+    unsigned k;
+    int fd = mkstemp(hang);
+
+    check("dies at once: the file is made", fd >= 0, 1);
+    if (fd < 0)
+        return;
+    close(fd);
+    snprintf(text, sizeof(text),
+             "pcm.dies48 { type shim_fixed  rate 48000  period 1024  periods 8"
+             "  hangs_up_when \"%s\" }\n", hang);
+    check("dies at once: the device is added", add_config(text), 0);
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:dies48", 1);
+    unsetenv("APULSE_YIELD_PATH");
+
+    said_begin();
+    stream = pa_stream_new(context, "dies at once", &spec, NULL);
+    check("dies at once: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    check("dies at once: the device is open", stream->pcm != NULL, 1);
+    for (k = 0; k < sizeof(expected) / sizeof(expected[0]); k++)
+    {
+        stream_reopen_pcm(stream);
+        snprintf(what, sizeof(what), "dies at once: the wait after death %u", k + 1);
+        check(what, wait_set(stream), expected[k]);
+        timer_due(context, stream);
+        snprintf(what, sizeof(what), "dies at once: the device is opened again after death %u", k + 1);
+        check(what, stream->pcm != NULL, 1);
+    }
+
+    /* A device that dies 700 ms after its open has died at once, and the
+     * row goes on. One that stayed whole for 900 ms starts the row anew. */
+    opened_ago(stream, 700);
+    stream_reopen_pcm(stream);
+    check("dies at once: 700 ms after its open, the row goes on", wait_set(stream), 800);
+    timer_due(context, stream);
+    check("dies at once: opened again after 700 ms", stream->pcm != NULL, 1);
+    opened_ago(stream, 900);
+    stream_reopen_pcm(stream);
+    check("dies at once: after 900 ms whole, the wait is the first of the row", wait_set(stream), 50);
+    timer_due(context, stream);
+    check("dies at once: opened again", stream->pcm != NULL, 1);
+
+    /* It dies at once again, and the next open is refused: ALSA does not
+     * know the name. The refused open is one more step of the row, and so
+     * is the death of the device that is opened after it. */
+    stream_reopen_pcm(stream);
+    check("dies at once, then refused: the wait after the death", wait_set(stream), 100);
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:no_device_of_this_name", 1);
+    timer_due(context, stream);
+    check("dies at once, then refused: the device is not open", stream->pcm != NULL, 0);
+    check("dies at once, then refused: the wait after the refused open", wait_set(stream), 200);
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:dies48", 1);
+    timer_due(context, stream);
+    check("dies at once, then refused: the device is open", stream->pcm != NULL, 1);
+    stream_reopen_pcm(stream);
+    check("dies at once, then refused: the wait after the next death", wait_set(stream), 400);
+    timer_due(context, stream);
+    said_end();
+
+    check("dies at once: the file is removed", unlink(hang), 0);
+    check("dies at once: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
+}
+
 /*
  * The card is handed over in the moment the device is found dead, with
  * ALSA itself; the function is the one the I/O path defers for a dead
@@ -1454,10 +1553,11 @@ descriptor_hung_up(pa_threaded_mainloop *mainloop, pa_context *context)
     char text[400];
     pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
     pa_stream *stream;
+    const char *said;
     double wall, processor;
     size_t left;
     long before, prepares;
-    int fd, playing, state = -1, healthy, waited;
+    int fd, playing, state = -1, healthy, waited, deaths;
 
     fd = mkstemp(hang);
     check("hung up: the name of the file is made", fd >= 0, 1);
@@ -1488,6 +1588,7 @@ descriptor_hung_up(pa_threaded_mainloop *mainloop, pa_context *context)
         nanosleep(&settle, NULL);
 
         before = bytes_in(count);
+        said_begin();
         fd = open(hang, O_WRONLY | O_CREAT | O_EXCL, 0600);
         check("hung up: the file appears", fd >= 0, 1);
         if (fd >= 0)
@@ -1498,13 +1599,26 @@ descriptor_hung_up(pa_threaded_mainloop *mainloop, pa_context *context)
         wall = clock_ms(CLOCK_MONOTONIC) - wall;
         processor = clock_ms(CLOCK_PROCESS_CPUTIME_ID) - processor;
         prepares = bytes_in(count) - before;
+        said = said_end();
+        deaths = lines_with(said, "pcm dead, reopen scheduled");
         printf("%s: %ld prepares and %.0f ms of processor time in %.0f ms with the descriptor hung up\n",
                playing ? "hung up, playing" : "hung up, idle", prepares, processor, wall);
+        printf("%s: %d devices found dead and taken away in that time\n",
+               playing ? "hung up, playing" : "hung up, idle", deaths);
         check(playing ? "hung up, playing: the loop does not turn on it" : "hung up, idle: the loop does not turn on it",
               processor * 2 < wall, 1);
         check(playing ? "hung up, playing: the device is not prepared at every turn"
                       : "hung up, idle: the device is not prepared at every turn",
               prepares <= 60, 1);
+        /* Every device opened in that time dies at once. With the waits
+         * growing it is four of them in 500 ms, after 0, 50, 150 and 350
+         * ms; at a wait of 50 ms each time it is ten. */
+        check(playing ? "hung up, playing: the device that died is opened again and dies again"
+                      : "hung up, idle: the device that died is opened again and dies again",
+              deaths >= 2, 1);
+        check(playing ? "hung up, playing: a device that dies at once is opened less and less often"
+                      : "hung up, idle: a device that dies at once is opened less and less often",
+              deaths <= 5, 1);
 
         /* The far end is back: a device opened from now on is whole. */
         check("hung up: the file is removed", unlink(hang), 0);
@@ -1662,6 +1776,7 @@ int main(int argc, char **argv)
     alsa_explains(context);
     waits_grow(context, "plug:no_device_of_this_name", "unknown name");
     waits_grow(context, "held48", "refusing device");
+    dies_at_once(context);
     dead_device_handed_over(context, 0);
     dead_device_handed_over(context, 1);
     dead_at_a_paused_flush(context);
