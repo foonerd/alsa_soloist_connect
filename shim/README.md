@@ -507,7 +507,14 @@ rely on is the same for both.
 - The played position is in client bytes: `write_index` minus the ring
   minus `snd_pcm_delay` on the PCM this library opened. A finished frame,
   including the last frame of a stream, is reported exactly. The read
-  index never goes backwards. While the hand-over file keeps a stream
+  index never goes backwards. A paused stream is told the position at
+  which it was paused: the card is read once more at the pause, so the
+  figure does not depend on when Soloist last asked. What the card still
+  held at the pause is played out under the pause and is counted once
+  the stream plays again. A card that had run dry by the pause holds
+  nothing, and all it was given counts as played; one that does not say
+  what it holds leaves the position it last told. While the stream is
+  paused the card is not asked. While the hand-over file keeps a stream
   off the card, and with a hand-over file named while the stream's last
   try found the card held by another program, Soloist is told 0 for both
   positions ([Sharing the card](#sharing-the-card-with-another-player));
@@ -691,9 +698,16 @@ an audio device:
   device once more when the library's own look or the client's question
   finds the file, also when the client never asked and when the device
   has run dry; a device that does not say what it holds leaves the
-  position it last told, and a paused one is not asked);
+  position it last told, and a paused one is not asked; the position a
+  paused stream is told is where it stood at the pause, read from the
+  device once at the pause, also when the client never asked, and not
+  again while the stream is paused or when it is paused once more; a
+  device that had run dry by the pause counts as played out, and one
+  that does not say leaves the position it last told);
 - timing precision;
-- drain and recovery;
+- drain and recovery (a device that ran dry and is then paused has all
+  it was given counted, as when it is recovered first; a recovery under
+  a pause adds nothing);
 - the dry spell (one underflow per spell, on a stopped device, on a
   running device that reports nothing left, on a running device past the
   bound, re-arm on write and flush, nothing while corked or without a
@@ -822,7 +836,8 @@ where each rule was learned; the rule holds everywhere.
   playing field.
 - Active XRUN recovery snapshots played bytes before preparing the PCM
   and freezing the clock. Ring-buffered data remains outstanding; paused
-  streams and other recovery states retain their held positions.
+  streams and other recovery states retain their held positions. A pause
+  snapshots played bytes too, before it freezes the clock.
 - A dry ring is reported as one underflow once ALSA has played out
   (0.2.11, issue 1). Before, the ring running dry only parked the output,
   the mainloop prepared the underrun it then saw on the descriptor without

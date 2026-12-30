@@ -424,6 +424,89 @@ lifecycle_cases(pa_context *context)
     check("hand-over, paused: the device is not asked", delay_calls, calls);
     setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
     free_stream(stream);
+
+    /* The position a paused stream is told is where the stream stood when
+     * it was paused, and not where the client last asked: the device played
+     * on after the client's last question, and it is read once more before
+     * the clock stops. While the stream is paused the device is fed silence
+     * and is not asked, and the position stands. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    stream->timing.write_index = second;
+    pcm_delay = 24000;
+    shim_stream_update_timing(stream);
+    check("pause: the client is told half a second", stream->timing.read_index, second / 2);
+    pcm_delay = 12000;
+    calls = delay_calls;
+    run_operation(stream, cork_run, 1);
+    check("pause: the device is asked, once", delay_calls - calls, 1);
+    calls = delay_calls;
+    shim_stream_update_timing(stream);
+    check("pause: the client is told where the stream stood at the pause", stream->timing.read_index, second * 3 / 4);
+    pcm_delay = 6000;
+    shim_stream_update_timing(stream);
+    check("pause: the position stands while the stream is paused", stream->timing.read_index, second * 3 / 4);
+    check("pause: the write position is as it was", stream->timing.write_index, second);
+    check("pause: a paused stream's device is not asked", delay_calls, calls);
+    /* Paused once more, as Soloist repeats its calls: nothing is read. */
+    run_operation(stream, cork_run, 1);
+    shim_stream_update_timing(stream);
+    check("paused again: the device is not asked", delay_calls, calls);
+    check("paused again: the position stands", stream->timing.read_index, second * 3 / 4);
+    /* Told to play, the count goes on from what the device says. */
+    pcm_delay = 0;
+    run_operation(stream, cork_run, 0);
+    shim_stream_update_timing(stream);
+    check("pause, told to play: the count goes on", stream->timing.read_index, second);
+    free_stream(stream);
+
+    /* The client never asked while the stream played. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    stream->timing.write_index = second;
+    pcm_delay = 24000;
+    run_operation(stream, cork_run, 1);
+    shim_stream_update_timing(stream);
+    check("pause, never asked: the position is where the stream stood at the pause", stream->timing.read_index, second / 2);
+    free_stream(stream);
+
+    /* The device ran dry before the pause and has not been prepared yet:
+     * it holds nothing, and all it was given is played. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    stream->timing.write_index = second;
+    pcm_delay = 24000;
+    shim_stream_update_timing(stream);
+    pcm_state = SND_PCM_STATE_XRUN;
+    delay_error = -EPIPE;
+    run_operation(stream, cork_run, 1);
+    shim_stream_update_timing(stream);
+    check("pause, run dry: all the device was given is played", stream->timing.read_index, second);
+    free_stream(stream);
+
+    /* A device that does not say what it holds, and has not run dry, is not
+     * read at a pause either: the position it last told stands. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    stream->timing.write_index = second;
+    pcm_delay = 24000;
+    shim_stream_update_timing(stream);
+    pcm_state = SND_PCM_STATE_DISCONNECTED;
+    delay_error = -ENODEV;
+    run_operation(stream, cork_run, 1);
+    shim_stream_update_timing(stream);
+    check("pause, a device that does not say: the position it last told stands", stream->timing.read_index, second / 2);
+    free_stream(stream);
+
+    /* A stream without a device is paused: there is nothing to ask. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    stream->timing.write_index = second;
+    pcm_delay = 24000;
+    shim_stream_update_timing(stream);
+    stream->pcm = NULL;
+    calls = delay_calls;
+    run_operation(stream, cork_run, 1);
+    shim_stream_update_timing(stream);
+    check("pause, no device: nothing is asked", delay_calls, calls);
+    check("pause, no device: the position it last told stands", stream->timing.read_index, second / 2);
+    stream->pcm = (snd_pcm_t *)&pcm_token;
+    free_stream(stream);
 }
 
 static void
@@ -544,7 +627,7 @@ drain_cases(pa_context *context)
 
     for (rate_index = 0; rate_index < sizeof(rates) / sizeof(rates[0]); rate_index++)
         for (format_index = 0; format_index < sizeof(formats) / sizeof(formats[0]); format_index++)
-            for (scenario = 0; scenario < 6; scenario++)
+            for (scenario = 0; scenario < 7; scenario++)
             {
                 pa_stream *stream = new_stream(context, formats[format_index], rates[rate_index], 2);
                 size_t frame_size = shim_frame_size(&stream->ss);
@@ -558,6 +641,11 @@ drain_cases(pa_context *context)
                 pcm_delay = 1;
                 shim_stream_update_timing(stream);
                 expected = stream->timing.read_index;
+                /* Paused while the device still holds a frame: the pause
+                 * leaves the position there, and the device runs dry
+                 * under the pause. */
+                if (scenario == 6)
+                    run_operation(stream, cork_run, 1);
                 pcm_state = SND_PCM_STATE_XRUN;
                 delay_error = -EPIPE;
                 if (scenario == 0)
@@ -565,7 +653,16 @@ drain_cases(pa_context *context)
                 else if (scenario == 1)
                     expected = end - sizeof(samples);
                 else if (scenario == 2)
+                {
+                    /* The device ran dry and the stream is paused after
+                     * that: the pause finds all the device was given
+                     * played, as the recovery of a stream that plays
+                     * does, whichever of the two comes first. */
                     run_operation(stream, cork_run, 1);
+                    shim_stream_update_timing(stream);
+                    check("a pause on a device that ran dry finds all of it played", stream->timing.read_index, end);
+                    expected = end;
+                }
                 else if (scenario == 3)
                     pcm_state = SND_PCM_STATE_RUNNING;
                 else if (scenario == 4)
@@ -575,7 +672,7 @@ drain_cases(pa_context *context)
                     pcm_state = SND_PCM_STATE_XRUN;
                     expected = 0;
                 }
-                else
+                else if (scenario == 5)
                 {
                     pcm_state = SND_PCM_STATE_XRUN;
                     delay_error = 0;
@@ -590,7 +687,8 @@ drain_cases(pa_context *context)
                                                                          : scenario == 2   ? "paused recovery does not advance"
                                                                          : scenario == 3   ? "non-XRUN recovery does not invent completion"
                                                                          : scenario == 4   ? "post-flush recovery does not credit new writes"
-                                                                                           : "positive delay is not credited as drained",
+                                                                         : scenario == 5   ? "positive delay is not credited as drained"
+                                                                                           : "recovery under a pause does not advance",
                       stream->timing.read_index, expected);
                 check("recovery preserves ring", ring_readable(stream->rb), scenario == 1 ? sizeof(samples) : 0);
                 shim_stream_update_timing(stream);

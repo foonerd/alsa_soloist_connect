@@ -1397,9 +1397,10 @@ stream_played_bytes(pa_stream *s)
 }
 
 /*
- * The device is about to be given up while the stream plays. The position
- * is read from it once more, so that what is held is where playback stopped
- * and not where the client last asked.
+ * The clock is about to be stopped while the stream plays: the device is
+ * given up at a hand-over, or the stream is paused. The position is read
+ * from the device once more, so that what is held is where the stream
+ * stood then and not where the client last asked.
  *
  * A device is read when it can say: it tells what it still holds, or it has
  * run dry and holds nothing. One that does neither, as a device that died
@@ -1571,6 +1572,12 @@ cork_run(pa_operation *op)
         s->reopen_wait = 0;
         stream_reset_acquire(s);
         s->want_running = 0;
+        /*
+         * The position a paused stream is told is where it stood when it
+         * was paused. A stream that is paused already, or has no device,
+         * is not read.
+         */
+        stream_clock_last_look(s);
         stream_clock_freeze(s);
         stream_cancel_underflow(s);
         s->paused = 1;
