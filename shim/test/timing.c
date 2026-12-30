@@ -1339,8 +1339,8 @@ dead_device_cases(pa_context *context)
     pa_context *own;
     pa_stream *stream;
     unsigned closes, opens;
-    struct timeval before, after;
-    long waited;
+    struct timespec before, after;
+    int64_t waited;
 
     /* No hand-over: closed, with a timer that opens it; all is kept. */
     stream = dead_device_stream(context, "dead device, no hand-over");
@@ -1551,16 +1551,16 @@ dead_device_cases(pa_context *context)
     opens = open_calls;
     __sync_fetch_and_add(&close_held, 1);
     pcm_avail = -EIO;
-    gettimeofday(&before, NULL);
+    clock_gettime(CLOCK_MONOTONIC, &before);
     keep_begin(context);
     run_operation(stream, flush_run, 0);
     keep_end(context);
-    gettimeofday(&after, NULL);
+    clock_gettime(CLOCK_MONOTONIC, &after);
     pcm_avail = 0;
     run_deferred(context);
-    waited = (after.tv_sec - before.tv_sec) * 1000L + (after.tv_usec - before.tv_usec) / 1000L;
-    check("the close stays: the flush waited for it", waited >= 50, 1);
-    check("the close stays: and no longer than a moment", waited < 2000, 1);
+    waited = ((int64_t)after.tv_sec - (int64_t)before.tv_sec) * 1000000000LL + (after.tv_nsec - before.tv_nsec);
+    check("the close stays: the flush waited for it", waited >= 50 * 1000000LL, 1);
+    check("the close stays: and no longer than a moment", waited < 2000 * 1000000LL, 1);
     check("the close stays: the device is taken away", stream->pcm != NULL, 0);
     check("the close stays: the flush does not try the card", open_calls - opens, 0);
     check("the close stays: the stream waits for its timer", stream->reopen_wait, 1);
@@ -1622,12 +1622,12 @@ dead_device_cases(pa_context *context)
     opens = open_calls;
     __sync_fetch_and_add(&close_held, 1);
     check("after the disconnect: disconnect", pa_stream_disconnect(stream), 0);
-    gettimeofday(&before, NULL);
+    clock_gettime(CLOCK_MONOTONIC, &before);
     run_operation(stream, flush_run, 0);
-    gettimeofday(&after, NULL);
+    clock_gettime(CLOCK_MONOTONIC, &after);
     __sync_fetch_and_sub(&close_held, 1);
-    waited = (after.tv_sec - before.tv_sec) * 1000L + (after.tv_usec - before.tv_usec) / 1000L;
-    check("after the disconnect: the flush does not wait for the close", waited < 50, 1);
+    waited = ((int64_t)after.tv_sec - (int64_t)before.tv_sec) * 1000000000LL + (after.tv_nsec - before.tv_nsec);
+    check("after the disconnect: the flush does not wait for the close", waited < 50 * 1000000LL, 1);
     check("after the disconnect: the card is not tried", open_calls - opens, 0);
     pa_stream_unref(stream);
     closes_done();
@@ -1700,7 +1700,9 @@ dead_device_cases(pa_context *context)
 
     /* The wait for a close that is on its way goes by the time that has
      * passed, not by the number of its sleeps: with every sleep cut short
-     * by a signal it lasts its 50 ms all the same. */
+     * by a signal it lasts its 50 ms all the same, and all of them: it is
+     * begun here just before the clock's second turns, where a count in
+     * whole milliseconds comes out one too many. */
     stream = dead_device_stream(context, "the wait for a close, its sleeps cut short");
     __sync_fetch_and_add(&close_held, 1);
     device_dies(context, stream);
@@ -1710,14 +1712,16 @@ dead_device_cases(pa_context *context)
         struct timespec from, to;
         int returned;
 
-        clock_gettime(CLOCK_MONOTONIC, &from);
+        do
+            clock_gettime(CLOCK_MONOTONIC, &from);
+        while (from.tv_nsec < 960 * 1000000L || from.tv_nsec >= 990 * 1000000L);
         wait_cut_short = 1;
         returned = stream_closes_returned(50);
         wait_cut_short = 0;
         clock_gettime(CLOCK_MONOTONIC, &to);
         check("sleeps cut short: the close has not returned", returned, 0);
         check("sleeps cut short: the wait lasted its 50 ms",
-              (to.tv_sec - from.tv_sec) * 1000 + (to.tv_nsec - from.tv_nsec) / 1000000 >= 50, 1);
+              ((int64_t)to.tv_sec - (int64_t)from.tv_sec) * 1000000000LL + (to.tv_nsec - from.tv_nsec) >= 50 * 1000000LL, 1);
     }
     __sync_fetch_and_sub(&close_held, 1);
     closes_done();

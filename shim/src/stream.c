@@ -697,9 +697,11 @@ stream_closes_returned(unsigned ms)
     while (pcm_closes_in_flight) {
         if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
             return 0;
-        waited = ((int64_t)now.tv_sec - (int64_t)from.tv_sec) * 1000 +
-                 ((int64_t)now.tv_nsec - (int64_t)from.tv_nsec) / 1000000;
-        if (waited >= (int64_t)ms)
+        /* In nanoseconds: counted in whole milliseconds, a wait that
+         * began before the clock's second turned came out one too many. */
+        waited = ((int64_t)now.tv_sec - (int64_t)from.tv_sec) * 1000000000LL +
+                 ((int64_t)now.tv_nsec - (int64_t)from.tv_nsec);
+        if (waited >= (int64_t)ms * 1000000LL)
             return 0;
         nanosleep(&step, NULL);
     }
