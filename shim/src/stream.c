@@ -30,6 +30,7 @@ static volatile int pcm_closes_in_flight;
 static void stream_release(pa_stream *s, int keep_position);
 static void stream_clock_reset(pa_stream *s);
 static void stream_clock_freeze(pa_stream *s);
+static void stream_clock_last_look(pa_stream *s);
 static void stream_clock_hold(pa_stream *s);
 static void stream_clock_start(pa_stream *s);
 static int64_t stream_played_bytes(pa_stream *s);
@@ -1014,6 +1015,7 @@ stream_hand_over(pa_stream *s)
         s->acquire_ev = NULL;
     }
     stream_reset_acquire(s);
+    stream_clock_last_look(s);
     stream_clock_freeze(s);
     stream_release(s, 1);
 }
@@ -1255,8 +1257,16 @@ stream_clock_hold(pa_stream *s)
     s->timing.read_index = held;
 }
 
+/*
+ * What the stream has played: what the client wrote, less what the library
+ * still holds and what the device says it still holds.
+ *
+ * A device that does not say is taken to hold nothing, which is so for one
+ * that ran dry. With must_tell it is not counted at all, and the position
+ * it last told stands.
+ */
 static int64_t
-stream_played_bytes(pa_stream *s)
+stream_sample_played(pa_stream *s, int must_tell)
 {
     snd_pcm_sframes_t delay = 0;
     size_t fs, queued;
@@ -1269,8 +1279,12 @@ stream_played_bytes(pa_stream *s)
         return s->clock_last_played_bytes;
 
     queued = ring_readable(s->rb);
-    if (s->pcm && snd_pcm_delay(s->pcm, &delay) == 0 && delay > 0)
-        queued += (size_t)delay * fs;
+    if (s->pcm && snd_pcm_delay(s->pcm, &delay) == 0) {
+        if (delay > 0)
+            queued += (size_t)delay * fs;
+    } else if (must_tell) {
+        return s->clock_last_played_bytes;
+    }
 
     played = s->timing.write_index - (int64_t)queued;
     if (played < 0)
@@ -1279,6 +1293,31 @@ stream_played_bytes(pa_stream *s)
         played = s->clock_last_played_bytes;
     s->clock_last_played_bytes = played;
     return played;
+}
+
+static int64_t
+stream_played_bytes(pa_stream *s)
+{
+    return stream_sample_played(s, 0);
+}
+
+/*
+ * The device is about to be given up while the stream plays. The position
+ * is read from it once more, so that what is held is where playback stopped
+ * and not where the client last asked.
+ *
+ * A device is read when it can say: it tells what it still holds, or it has
+ * run dry and holds nothing. One that does neither, as a device that died
+ * and has not been found dead yet, is not read: all it was given would
+ * count as played. A stream that does not play has its position already,
+ * from the pause or the recovery that stopped it.
+ */
+static void
+stream_clock_last_look(pa_stream *s)
+{
+    if (!s->clock_running || !s->pcm)
+        return;
+    stream_sample_played(s, snd_pcm_state(s->pcm) != SND_PCM_STATE_XRUN);
 }
 
 void

@@ -302,6 +302,97 @@ lifecycle_cases(pa_context *context)
     shim_stream_update_timing(stream);
     check("reclaim keeps held position", stream->timing.read_index, second);
     free_stream(stream);
+
+    /* The position held at a hand-over is where playback stopped, and not
+     * where the client last asked: the device played on after the client's
+     * last question, and it is read once more before it goes. Here the
+     * library's own look finds the file. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    stream->timing.write_index = second;
+    pcm_delay = 24000;
+    shim_stream_update_timing(stream);
+    check("hand-over: the client is told half a second", stream->timing.read_index, second / 2);
+    pcm_delay = 12000;
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    shim_stream_maybe_yield(stream);
+    check("hand-over: the device is given up", stream->pcm != NULL, 0);
+    check("hand-over: the read position is where playback stopped", stream->timing.read_index, second * 3 / 4);
+    check("hand-over: the write position is brought back to it", stream->timing.write_index, second * 3 / 4);
+    shim_stream_update_timing(stream);
+    check("hand-over: the client is told where playback stopped", stream->timing.read_index, second * 3 / 4);
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    free_stream(stream);
+
+    /* The client's own question finds the file. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    stream->timing.write_index = second;
+    pcm_delay = 24000;
+    shim_stream_update_timing(stream);
+    pcm_delay = 12000;
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    shim_stream_update_timing(stream);
+    check("hand-over at a question: the device is given up", stream->pcm != NULL, 0);
+    check("hand-over at a question: the client is told where playback stopped", stream->timing.read_index, second * 3 / 4);
+    check("hand-over at a question: the write position is brought back to it", stream->timing.write_index, second * 3 / 4);
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    free_stream(stream);
+
+    /* The client never asked while the stream played. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    stream->timing.write_index = second;
+    pcm_delay = 24000;
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    shim_stream_maybe_yield(stream);
+    check("hand-over, never asked: the position is where playback stopped", stream->timing.read_index, second / 2);
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    free_stream(stream);
+
+    /* The device ran dry and has not been prepared yet: it holds nothing,
+     * and all it was given is played. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    stream->timing.write_index = second;
+    pcm_delay = 24000;
+    shim_stream_update_timing(stream);
+    pcm_state = SND_PCM_STATE_XRUN;
+    delay_error = -EPIPE;
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    shim_stream_maybe_yield(stream);
+    check("hand-over, run dry: all the device was given is played", stream->timing.read_index, second);
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    free_stream(stream);
+
+    /* A device that does not say what it holds, and has not run dry, is not
+     * read: a device that died and is not found dead yet would have all it
+     * was given counted as played. The position it last told stands. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    stream->timing.write_index = second;
+    pcm_delay = 24000;
+    shim_stream_update_timing(stream);
+    pcm_state = SND_PCM_STATE_DISCONNECTED;
+    delay_error = -ENODEV;
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    shim_stream_maybe_yield(stream);
+    check("hand-over, a device that does not say: the device is given up", stream->pcm != NULL, 0);
+    check("hand-over, a device that does not say: the position it last told stands", stream->timing.read_index, second / 2);
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    free_stream(stream);
+
+    /* A paused stream is held where the pause left it. What its device
+     * holds by then is the silence it was fed, and it is not asked. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    stream->timing.write_index = second;
+    pcm_delay = 24000;
+    shim_stream_update_timing(stream);
+    run_operation(stream, cork_run, 1);
+    pcm_delay = 12000;
+    calls = delay_calls;
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    shim_stream_maybe_yield(stream);
+    check("hand-over, paused: the device is given up", stream->pcm != NULL, 0);
+    check("hand-over, paused: the position is where the pause left it", stream->timing.read_index, second / 2);
+    check("hand-over, paused: the device is not asked", delay_calls, calls);
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    free_stream(stream);
 }
 
 static void

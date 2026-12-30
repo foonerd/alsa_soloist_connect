@@ -298,8 +298,10 @@ What happens, in order:
    is free for the other player when ALSA's close has returned. Audio
    already queued inside the library at that moment is dropped, whether
    Soloist plays or is paused, and is not played later; the position
-   Soloist sees is held where playback stopped. A card that fails in
-   that same moment is given up in the same way.
+   Soloist sees is held where playback stopped. For a stream that plays
+   the card is asked once more what it still holds before it is closed;
+   a card that no longer says leaves the position it last told. A card
+   that fails in that same moment is given up in the same way.
 2. While the file exists, every attempt by Soloist to play is deferred.
    The library checks for the file every 50 ms and does not touch the
    card. The diagnostic is `pcm wait DEV: the hand-over file PATH is
@@ -675,7 +677,12 @@ Fourteen tests. Thirteen use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
-- the stream lifecycle (cork, flush, hand-over, reclaim, recovery);
+- the stream lifecycle (cork, flush, hand-over, reclaim, recovery; the
+  position held at a hand-over is where playback stopped, read from the
+  device once more when the library's own look or the client's question
+  finds the file, also when the client never asked and when the device
+  has run dry; a device that does not say what it holds leaves the
+  position it last told, and a paused one is not asked);
 - timing precision;
 - drain and recovery;
 - the dry spell (one underflow per spell, on a stopped device, on a
