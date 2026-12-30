@@ -709,6 +709,7 @@ stream_open_pcm(pa_stream *s)
     snd_lib_error_set_handler(keep_alsa);
     err = snd_pcm_open(&s->pcm, dev, SND_PCM_STREAM_PLAYBACK, 0);
     snd_lib_error_set_handler(NULL);
+    s->card_busy = err == -EBUSY;
     if (err == -EBUSY) {
         char holders[256];
 
@@ -1365,10 +1366,26 @@ pa_stream_connect_playback(pa_stream *s, const char *dev,
     shim_log("connect corked=%d yield=%d tlength=%u minreq=%u rate=%u\n",
              corked, shim_yield_requested(), s->attr.tlength, s->attr.minreq,
              s->ss.rate);
-    /* Corked connect does not open. First play uncorks; that open is
-     * the first snd_pcm_open. Opening here is what logged EBUSY while
-     * Spotify was still corked (BR8MhQz). */
+    /*
+     * Without a hand-over file named a corked connect does not open. First
+     * play uncorks; that open is the first snd_pcm_open. Opening here is
+     * what logged EBUSY while Spotify was still corked (BR8MhQz).
+     *
+     * With a hand-over file named, and not there, the card is tried here,
+     * once. Soloist fills a stream before it tells it to play and goes by
+     * the positions it is told while it fills it (pa_stream_get_timing_info):
+     * whether another program holds the card has to be known before the
+     * fill, and only a try of the card says so. A card that is free is
+     * kept, open and not started, as a paused stream keeps its device: it
+     * is given nothing until the stream is told to play, and it is given
+     * up when the file appears. A card that is held, or a device that does
+     * not open, leaves the stream without a device as before; nothing is
+     * tried again until the stream is told to play.
+     */
     if (corked) {
+        if (shim_yield_path_set() && !shim_yield_requested() &&
+            stream_open_pcm(s) == 0)
+            shim_stream_set_output(s, 0);
         stream_set_state(s, PA_STREAM_READY);
         return 0;
     }
@@ -1532,20 +1549,32 @@ pa_stream_get_timing_info(pa_stream *s)
     shim_api_hot("pa_stream_get_timing_info");
     shim_stream_update_timing(s);
     /*
-     * While the hand-over file keeps a connected stream off the device,
+     * While the card is another's and a connected stream has no device,
      * corked or told to play, the client is told 0 for the write position
      * and 0 for the read position. Soloist fills a stream before it tells
      * it to play. Told the count of what it has written while no device
-     * plays it, Soloist stays at "buffering" for as long as the file is
-     * there; told 0 for both, it reports "playing". A player that removes
-     * the file when Soloist reports "playing", as the Volumio plugin does,
-     * depends on that report.
+     * plays it, Soloist stays at "buffering"; told 0 for both from the
+     * fill on, it reports "playing". Told the count while it fills the
+     * stream and 0 only once it has told it to play, it stays at
+     * "buffering" as well. A player that gives the card back when Soloist
+     * reports "playing", as the Volumio plugin does, depends on that
+     * report.
+     *
+     * The card is another's while the hand-over file is there. With a
+     * hand-over file named it is another's also while the last try of the
+     * card found it held by another program: the player that owns the file
+     * need not have written it, as after its own start while another
+     * source plays. The corked connect is such a try, so this is known
+     * before the fill. With no hand-over file named nobody has said that
+     * the card comes back, and a held card is told with the count.
      *
      * Nothing else is changed: the count itself stands, what was written is
-     * kept, and the playing field is as it is. With the file gone or the
-     * device open the client is told the positions as they are counted.
+     * kept, and the playing field is as it is. With the card the stream's
+     * to take, or the device open, the client is told the positions as
+     * they are counted.
      */
-    if (s->state == PA_STREAM_READY && !s->pcm && shim_yield_requested()) {
+    if (s->state == PA_STREAM_READY && !s->pcm &&
+        (shim_yield_requested() || (shim_yield_path_set() && s->card_busy))) {
         s->timing_held = s->timing;
         s->timing_held.write_index = 0;
         s->timing_held.read_index = 0;

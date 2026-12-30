@@ -326,10 +326,42 @@ What happens, in order:
    ... failed: Device or resource busy holder=...` once. It keeps
    retrying.
 
+**A card that is held while the file is not there.** Naming a hand-over
+file says that the card is shared by hand-over: whoever has it gives it
+back when Soloist plays. The file need not be there every time another
+player has the card. A player that writes the file when it takes the card
+from Soloist has not written it after its own start, or after a start of
+Soloist, while its other source plays. With a hand-over file named, the
+library therefore treats a card it finds held by another program as a
+card that was handed over:
+
+- A stream that Soloist connects paused, as it does at every start, tries
+  the card at the connect, once, when the file is not there. Soloist
+  fills the stream before it tells it to play, and it goes by the
+  positions it is told while it fills it, so whether the card is held has
+  to be known by then. A card that is free is opened and kept, not
+  started and given nothing, until Soloist tells the stream to play; it
+  is given up as in step 1 if the file appears. A card that is held
+  stays with its holder, and nothing is tried again until Soloist tells
+  the stream to play.
+- For as long as the last try found the card held, Soloist is told 0 for
+  both positions, as in step 2, from before it fills the stream, and what
+  it writes is kept and counted. Once Soloist has told the stream to
+  play, the library retries as in step 3 and opens the card when the
+  other program lets go; from then on Soloist is told the positions as
+  they are counted.
+
+As in step 2, Soloist reports `playing` while it waits for the card, and
+nothing sounds until the other program has let go.
+
 The library never creates or removes the file. With the variable unset
 there is no hand-over: the card stays open from the first sound until
 Soloist disconnects, which is the right setting for a box where Soloist
-is the only player or where `dmix` does the sharing.
+is the only player or where `dmix` does the sharing. Nothing is tried
+before Soloist tells a stream to play, and a card that another program
+holds then is retried as in step 3 with Soloist told the count of what it
+has written: nobody has said that the card comes back, and Soloist stays
+at `buffering` until it is free.
 
 ## Buffering and latency
 
@@ -378,6 +410,11 @@ soloist-shim: write 32768 -> 32768 queued=32768 paused=0 pcm=1
 soloist-shim: pa_stream_write (further calls not logged)
 ```
 
+With a hand-over file named, and not there, the card is tried when the
+stream is connected: `pcm open`, or `pcm wait DEV holder=NAME` for a card
+that is held, follows `connect` at once, and with the card open the line
+after it reads `cork 0 pcm=1`.
+
 Every line the library can print:
 
 | Line | Meaning |
@@ -386,7 +423,7 @@ Every line the library can print:
 | `context ready` | Soloist connected its Pulse context |
 | `connect corked=C yield=Y tlength=T minreq=M rate=R` | Soloist opened its stream; `T` and `M` in bytes after any cap; `Y` is 1 when a hand-over file is present at that moment |
 | `pcm open DEV period=P buffer=B rate=R client_fmt=F alsa=FMT` | the card opened; `P` and `B` in frames; `FMT` the format written |
-| `pcm wait DEV holder=NAME` | the card is busy; retrying; `NAME` is the process holding it |
+| `pcm wait DEV holder=NAME` | the card is busy; retrying; `NAME` is the process holding it. With a hand-over file named it is also written when Soloist connects a paused stream and the card is found held: that try is the only one until Soloist tells the stream to play |
 | `pcm wait DEV: the hand-over file PATH is there` | Soloist wants to play and the hand-over file keeps the card closed; written once for each wait; the library looks for the file every 50 ms |
 | `pcm wait DEV: an earlier close of the device has not returned` | the library closed the device (a hand-over, a device that died, a disconnect) and that close has not come back after seven waits; no device is opened until it has, and the open goes on being tried every 800 ms; written once for each wait |
 | `pcm open DEV failed: Device or resource busy holder=NAME` | still busy after seven retries; retrying every 800 ms |
@@ -429,7 +466,7 @@ soloist-shim: cork 0 pcm=1
 | Variable | Meaning | Unset means | Example |
 |---|---|---|---|
 | `APULSE_PLAYBACK_DEVICE` | the ALSA device string | `plug:volumio`; set it on any other host | `plughw:CARD=sndallodigione,DEV=0` |
-| `APULSE_YIELD_PATH` | hand-over file: the card is closed while the file exists | no hand-over; the card stays open until Soloist disconnects | `/run/soloist/release-card` |
+| `APULSE_YIELD_PATH` | hand-over file: the card is closed while the file exists, and a card found held by another program is treated as handed over | no hand-over; the card stays open until Soloist disconnects | `/run/soloist/release-card` |
 | `APULSE_MAX_TLENGTH_MS` | cap on the buffer length Soloist asks for | Soloist's request stands | `500` |
 | `APULSE_EXTERNAL_VOLUME` | `1`: pass samples at full scale, your mixer owns the fader | the library scales the samples to the Spotify volume | `1` |
 | `APULSE_OUTPUT_TRIM_DB` | fixed gain in dB, -12 to +12, applied before the write | 0 dB | `-6` |
@@ -458,9 +495,11 @@ rely on is the same for both.
   minus `snd_pcm_delay` on the PCM this library opened. A finished frame,
   including the last frame of a stream, is reported exactly. The read
   index never goes backwards. While the hand-over file keeps a stream
-  off the card, Soloist is told 0 for both positions
-  ([Sharing the card](#sharing-the-card-with-another-player)); the count
-  underneath stands, and it is what Soloist is told again afterwards.
+  off the card, and with a hand-over file named while the stream's last
+  try found the card held by another program, Soloist is told 0 for both
+  positions ([Sharing the card](#sharing-the-card-with-another-player));
+  the count underneath stands, and it is what Soloist is told again
+  afterwards.
 - One underflow per dry spell, when the ring is empty and the device
   holds nothing, including a dry spell the poll descriptor never reports.
   The library waits for what the device says it still holds, plus 20 ms,
@@ -567,7 +606,7 @@ and compare with the archive you unpacked.
 | `pcm rate 44100 refused (near=48000)` | the card is fixed at another rate and there is no `plug` | `plughw:` instead of `hw:` |
 | `pcm open ... failed: the sample format is refused` or `the channels are refused` | the card does not take float, or the channel count, and there is no `plug` | `plughw:` instead of `hw:` |
 | `pcm open ... failed: Invalid argument (ALSA: ...)` | ALSA does not accept the device string, or a device behind it did not open | the text after `ALSA:` is what ALSA objects to; `aplay -D` with the same string prints all of it |
-| `pcm wait ... holder=NAME` then `Device or resource busy` | another player holds the card | `dmix`, or the hand-over file around the other player |
+| `pcm wait ... holder=NAME` then `Device or resource busy` | another player holds the card | `dmix`, or the hand-over file around the other player. With a hand-over file named Soloist reports `playing` while it waits, and whoever shares the card by hand-over is expected to let go of it then |
 | Sound at the wrong speed, pitched | a chain in front of the card opened a different rate or format | give the library the `plughw` of the card, not a chain that renegotiates |
 | The Spotify slider does nothing | `APULSE_EXTERNAL_VOLUME=1` with nothing driving the mixer | unset it, or drive the mixer from Soloist's volume events |
 | Too loud or too quiet against other sources | levels differ by design | `APULSE_OUTPUT_TRIM_DB` |
@@ -669,14 +708,23 @@ an audio device:
   play, with the count, what was written and the playing field as they
   are and no open of the device tried; the positions as they are counted
   without the file, with a device and without one, and after a
-  hand-over).
+  hand-over; with a hand-over file named and not there, the one try of
+  the card at a corked connect, and 0 for both positions from before the
+  fill for a stream whose last try found the card held, through a pause
+  and while the file is there, until a try finds the card no longer held
+  or the stream has a device; with no hand-over file named, no try at
+  the connect and the count for a card that is held).
 
 The fourteenth runs against ALSA itself, on a test device with no sound
 card behind it (`test/pcm_fixed.c`): the open at the device's own rate
 and at another; what is written about a device that is not opened, and
 how often; the waits between the tries; a device that dies in the moment
 of a hand-over; a close that does not return; the positions the client is told while
-the hand-over file is there and once the device is open; and, with the
+the hand-over file is there and once the device is open; a start as
+Soloist makes it with a hand-over file named, on a card that another
+program holds until it lets go, on a free card that is opened at the
+connect and kept unstarted until the stream is told to play, and with no
+hand-over file named; and, with the
 loop running
 as it runs under Soloist, the hand-over of a card that is idle, a pause
 on a device that has stopped, and the first write to a device that does
@@ -749,6 +797,11 @@ where each rule was learned; the rule holds everywhere.
   `snd_pcm_hw_params_set_period_size_near`.
 - Cork keeps the PCM. Close only when the hand-over file appears or the
   stream disconnects. `snd_pcm_close` is never run from the I/O callback.
+- A corked connect opens nothing when no hand-over file is named: the
+  first play does. With a hand-over file named and not there it tries the
+  card once, because Soloist decides between `buffering` and `playing`
+  by the positions it is told while it fills the stream, before it tells
+  it to play: told 0 for both only after that, it stays at `buffering`.
 - Flush discards the Pulse ring and resets the write/read indices. It
   does not `snd_pcm_drop` or `prepare`. Drop on a healthy Motivo
   MultiRoom handle killed `volumioOutput` on the second seek. Committed

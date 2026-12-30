@@ -1751,6 +1751,14 @@ differ_beside_the_positions(const pa_timing_info *a, const pa_timing_info *b)
  * the file the client is told the positions as they are counted, with a
  * device and without one, and after a hand-over the played position is not
  * behind where it was when the hand-over began.
+ *
+ * With a hand-over file named and not there, the corked connect tries the
+ * card, once. A stream whose last try found the card held by another
+ * program is told 0 for both positions in the same way, from before the
+ * fill, for as long as that stands: through a pause, while the file is
+ * there, until a try finds the card no longer held or the stream has a
+ * device. With no hand-over file named the connect tries nothing and a
+ * held card is told with the count.
  */
 static void
 held_positions_cases(pa_context *context)
@@ -1812,17 +1820,134 @@ held_positions_cases(pa_context *context)
     pa_stream_unref(stream);
     closes_done();
 
-    /* No file: a corked stream that is filled is told what it has written. */
+    /* No file, and no other program holds the card: the connect tries the
+     * card, once, and a corked stream that is filled is told what it has
+     * written. (No device is opened in these tests: the try fails here as
+     * for a device that is not there.) */
     opens = open_calls;
     stream = pa_stream_new(context, "free start", &spec, NULL);
     check("free start: connect", pa_stream_connect_playback(stream, NULL, &attr, PA_STREAM_START_CORKED, NULL, NULL), 0);
+    check("free start: the connect tries the card once", open_calls - opens, 1);
+    check("free start: nothing is tried again while the stream is corked", stream->acquire_ev != NULL, 0);
     for (k = 0; k < 6; k++)
         check("free start: write", pa_stream_write(stream, piece, sizeof(piece), NULL, 0, PA_SEEK_RELATIVE), 0);
     told = pa_stream_get_timing_info(stream);
     check("free start, filled: the write position told is the count", told->write_index, 6 * one);
     check("free start, filled: the read position told", told->read_index, 0);
     check("free start, filled: nothing else told differs", differ_beside_the_positions(told, &stream->timing), 0);
+    check("free start, filled: the fill is no try", open_calls - opens, 1);
     check("free start: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+
+    /* A start while another program holds the card, with a hand-over file
+     * named and not there, as Soloist makes it: connected corked, corked
+     * once more, filled, then told to play. The connect is the try that
+     * finds the card held. From then on the client is told 0 for both
+     * positions, corked and told to play, and nothing else is changed; a
+     * pause between two tries leaves it so. No try is made while the
+     * stream is corked; told to play, the stream waits as for any card
+     * that is held. */
+    open_error = -EBUSY;
+    opens = open_calls;
+    stream = pa_stream_new(context, "held card", &spec, NULL);
+    check("held card: connect", pa_stream_connect_playback(stream, NULL, &attr, PA_STREAM_START_CORKED, NULL, NULL), 0);
+    check("held card: the connect tries the card once", open_calls - opens, 1);
+    check("held card: the stream has no device", stream->pcm != NULL, 0);
+    check("held card: nothing is tried again while the stream is corked", stream->acquire_ev != NULL, 0);
+    told = pa_stream_get_timing_info(stream);
+    check("held card, nothing written: the write position told", told->write_index, 0);
+    check("held card, nothing written: the read position told", told->read_index, 0);
+    run_operation(stream, cork_run, 1);
+    for (k = 0; k < 6; k++)
+        check("held card: write", pa_stream_write(stream, piece, sizeof(piece), NULL, 0, PA_SEEK_RELATIVE), 0);
+    told = pa_stream_get_timing_info(stream);
+    check("held card, filled: the write position told is 0", told->write_index, 0);
+    check("held card, filled: the read position told is 0", told->read_index, 0);
+    check("held card, filled: the playing field told is the stream's own", told->playing, stream->timing.playing);
+    check("held card, filled: nothing else told differs", differ_beside_the_positions(told, &stream->timing), 0);
+    check("held card, filled: the count stands", stream->timing.write_index, 6 * one);
+    check("held card, filled: what was written is kept", ring_readable(stream->rb), (size_t)(6 * one));
+    check("held card, filled: neither the pause nor the fill is a try", open_calls - opens, 1);
+    check("held card, filled: no timer is set", stream->acquire_ev != NULL, 0);
+    run_operation(stream, cork_run, 0);
+    check("held card, told to play: the card is tried once more", open_calls - opens, 2);
+    check("held card, told to play: the first wait is set", wait_set(stream), 50);
+    told = pa_stream_get_timing_info(stream);
+    check("held card, told to play: the write position told is 0", told->write_index, 0);
+    check("held card, told to play: the read position told is 0", told->read_index, 0);
+    check("held card, told to play: the playing field told is the stream's own", told->playing, stream->timing.playing);
+    check("held card, told to play: nothing else told differs", differ_beside_the_positions(told, &stream->timing), 0);
+    check("held card, told to play: the count stands", stream->timing.write_index, 6 * one);
+    check("held card, told to play: what was written is kept", ring_readable(stream->rb), (size_t)(6 * one));
+    /* Paused while it waits: no try is made, and what the last try found
+     * stands. */
+    run_operation(stream, cork_run, 1);
+    check("held card, paused: the pause takes the timer away", stream->acquire_ev != NULL, 0);
+    told = pa_stream_get_timing_info(stream);
+    check("held card, paused: the write position told is 0", told->write_index, 0);
+    check("held card, paused: the read position told is 0", told->read_index, 0);
+    check("held card, paused: the pause is no try", open_calls - opens, 2);
+    /* The hand-over file comes while the card is held: it is the file
+     * that keeps the device closed, and no open is tried. */
+    setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+    run_operation(stream, cork_run, 0);
+    told = pa_stream_get_timing_info(stream);
+    check("held card, the file there: the write position told is 0", told->write_index, 0);
+    check("held card, the file there: the read position told is 0", told->read_index, 0);
+    check("held card, the file there: no open is tried", open_calls - opens, 2);
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    /* The other program has let go, and the next try does not find the
+     * card held: the client is told the positions as they are counted. */
+    open_error = -ENOENT;
+    timer_due(context, stream);
+    check("held card, let go: the timer is the try", open_calls - opens, 3);
+    told = pa_stream_get_timing_info(stream);
+    check("held card, let go: the write position told is the count", told->write_index, 6 * one);
+    check("held card, let go: the read position told", told->read_index, 0);
+    check("held card, let go: nothing else told differs", differ_beside_the_positions(told, &stream->timing), 0);
+    /* With a device the client is told the positions as they are counted,
+     * whatever an earlier try found. */
+    open_error = -EBUSY;
+    timer_due(context, stream);
+    told = pa_stream_get_timing_info(stream);
+    check("held card, held again: the write position told is 0", told->write_index, 0);
+    stream->pcm = (snd_pcm_t *)&pcm_token;
+    told = pa_stream_get_timing_info(stream);
+    check("held card, a device: the write position told is the count", told->write_index, 6 * one);
+    stream->pcm = NULL;
+    open_error = -ENOENT;
+    check("held card: disconnect", pa_stream_disconnect(stream), 0);
+    check("held card, disconnected: what the last try found still stands", stream->card_busy, 1);
+    told = pa_stream_get_timing_info(stream);
+    check("held card, disconnected: the client is told the positions as they are counted", told == &stream->timing, 1);
+    pa_stream_unref(stream);
+    closes_done();
+
+    /* No hand-over file is named. The connect tries nothing, and a card
+     * that another program holds when the stream is told to play is told
+     * with the count: nobody has said that the card comes back. */
+    unsetenv("APULSE_YIELD_PATH");
+    open_error = -EBUSY;
+    opens = open_calls;
+    stream = pa_stream_new(context, "held card, no file named", &spec, NULL);
+    check("no file named: connect", pa_stream_connect_playback(stream, NULL, &attr, PA_STREAM_START_CORKED, NULL, NULL), 0);
+    check("no file named: the connect does not try the card", open_calls - opens, 0);
+    for (k = 0; k < 6; k++)
+        check("no file named: write", pa_stream_write(stream, piece, sizeof(piece), NULL, 0, PA_SEEK_RELATIVE), 0);
+    told = pa_stream_get_timing_info(stream);
+    check("no file named, filled: the write position told is the count", told->write_index, 6 * one);
+    check("no file named, filled: the read position told", told->read_index, 0);
+    run_operation(stream, cork_run, 0);
+    check("no file named, told to play: the card is tried once", open_calls - opens, 1);
+    check("no file named, told to play: the first wait is set", wait_set(stream), 50);
+    told = pa_stream_get_timing_info(stream);
+    check("no file named, told to play: the write position told is the count", told->write_index, 6 * one);
+    check("no file named, told to play: the read position told", told->read_index, 0);
+    check("no file named, told to play: nothing else told differs", differ_beside_the_positions(told, &stream->timing), 0);
+    open_error = -ENOENT;
+    setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+    check("no file named: disconnect", pa_stream_disconnect(stream), 0);
     pa_stream_unref(stream);
     closes_done();
 

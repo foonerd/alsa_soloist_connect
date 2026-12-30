@@ -113,8 +113,8 @@ struct pa_stream {
     pa_sample_spec ss;
     pa_buffer_attr attr;
     pa_timing_info timing;
-    /* What the client is handed in place of it while the hand-over file
-     * keeps the stream off the device: a copy with both positions at 0. */
+    /* What the client is handed in place of it while the card is another's
+     * and the stream has no device: a copy with both positions at 0. */
     pa_timing_info timing_held;
     snd_pcm_t *pcm;
     struct ring *rb;
@@ -146,6 +146,10 @@ struct pa_stream {
     int busy_waits;
     int busy_wait_logged;
     int busy_fail_logged;
+    /* What the last open of the device found: the card held by another
+     * program. It stands until the device is next tried: a pause between
+     * two tries leaves it as it is. */
+    int card_busy;
     int yield_wait_logged;
     int close_waits;
     int close_wait_logged;

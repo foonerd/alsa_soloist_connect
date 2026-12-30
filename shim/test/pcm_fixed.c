@@ -20,6 +20,10 @@
  *          Before it has been started it does not say that there is room,
  *          as a device does that tells of room by a clock it starts with
  *          the stream
+ * busy_while
+ *          a path; the device is not opened for as long as a file of that
+ *          name is there: the open finds it busy, as the open of a card
+ *          does that another program holds
  *
  * Two channels of S16.
  */
@@ -172,7 +176,7 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
 {
     snd_config_iterator_t i, next;
     long rate = 48000, period = 1024, periods = 8, quiet = 0;
-    const char *close_waits_for = NULL;
+    const char *close_waits_for = NULL, *busy_while = NULL;
     struct fixed *f;
     int err;
 
@@ -195,6 +199,8 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
             continue;
         if (!strcmp(id, "quiet_until_started") && snd_config_get_integer(n, &quiet) == 0)
             continue;
+        if (!strcmp(id, "busy_while") && snd_config_get_string(n, &busy_while) == 0)
+            continue;
         SNDERR("shim_fixed: unknown or malformed field %s", id);
         return -EINVAL;
     }
@@ -202,6 +208,8 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
         return -EINVAL;
     if (rate < 1 || rate > 768000 || period < 1 || period > 65536 || periods < 2 || periods > 64)
         return -EINVAL;
+    if (busy_while && access(busy_while, F_OK) == 0)
+        return -EBUSY;
 
     f = calloc(1, sizeof(*f));
     if (!f)
