@@ -1656,6 +1656,52 @@ dead_device_cases(pa_context *context)
     check("playing: the timer that opens it is set", wait_set(stream), 50);
     dead_device_end(stream);
 
+    /* A stream on which a prepare once left a device dead has its device
+     * replaced at every flush. That device has not failed: opened a moment
+     * ago, at the third step of a row of waits, it has not died at once,
+     * and the wait for its replacement is the first of the row. */
+    stream = dead_device_stream(context, "replaced at the flush, not failed");
+    stream->drop_unsafe = 1;
+    stream_opened_now(stream);
+    stream->opened_attempts = 2;
+    keep_begin(context);
+    run_operation(stream, flush_run, 0);
+    keep_end(context);
+    check("replaced, not failed: the device is left for the loop's next turn", deferred_cb == reopen_defer, 1);
+    run_reopen(context, stream);
+    check("replaced, not failed: the wait is the first of the row", wait_set(stream), 50);
+    dead_device_end(stream);
+
+    /* The device of such a stream answers the flush with an error: it has
+     * failed, a moment after its open, and the row goes on. */
+    stream = dead_device_stream(context, "replaced at the flush, in error");
+    stream->drop_unsafe = 1;
+    stream_opened_now(stream);
+    stream->opened_attempts = 2;
+    pcm_avail = -EIO;
+    keep_begin(context);
+    run_operation(stream, flush_run, 0);
+    keep_end(context);
+    pcm_avail = 0;
+    run_reopen(context, stream);
+    check("replaced, in error: the row goes on", wait_set(stream), 200);
+    dead_device_end(stream);
+
+    /* Such a stream paused and then emptied, as Soloist changes a track,
+     * with a close that does not return while the flush waits: the timer
+     * that stands is the first of the row as well. */
+    stream = dead_device_stream(context, "replaced at a paused flush, the close stays away");
+    stream->drop_unsafe = 1;
+    run_operation(stream, cork_run, 1);
+    stream_opened_now(stream);
+    stream->opened_attempts = 2;
+    __sync_fetch_and_add(&close_held, 1);
+    run_operation(stream, flush_run, 0);
+    check("replaced, paused, the close away: the timer that stands is the first of the row", wait_set(stream), 50);
+    __sync_fetch_and_sub(&close_held, 1);
+    closes_done();
+    dead_device_end(stream);
+
     /* The loop is freed before it made the deferred call: the client
      * stopped the loop in that moment and has let go of the stream and of
      * the context. The call that was never made is all that holds them.

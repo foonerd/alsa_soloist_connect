@@ -1703,7 +1703,7 @@ flush_run(pa_operation *op)
 {
     pa_stream *s = op->s;
     snd_pcm_sframes_t av = 0;
-    int dead = 0;
+    int dead = 0, failed;
 
     if (s->rb)
         ring_drop(s->rb, ring_readable(s->rb));
@@ -1721,11 +1721,17 @@ flush_run(pa_operation *op)
      * A device is dead that answers with an error, that a prepare once
      * left dead on this stream, or that the I/O path found dead and whose
      * call to take it away is still on its way.
+     *
+     * The second of these has not failed: it is replaced because of what a
+     * prepare once did, and however lately it was opened it has not died at
+     * once. The wait for its replacement is the first of the row.
      */
     if (s->pcm) {
         av = snd_pcm_avail(s->pcm);
-        dead = s->reopen_due || s->drop_unsafe ||
-               (av < 0 && av != -EAGAIN && av != -EBADFD);
+        failed = s->reopen_due || (av < 0 && av != -EAGAIN && av != -EBADFD);
+        dead = failed || s->drop_unsafe;
+        if (dead && !failed)
+            s->opened_attempts = 0;
     }
     shim_log("flush ring pcm=%d drop_unsafe=%d avail=%ld\n",
              s->pcm != NULL, s->drop_unsafe, (long)av);

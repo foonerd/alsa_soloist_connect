@@ -556,7 +556,9 @@ rely on is the same for both.
   something is wrong with it is so opened no more than once in 800 ms
   after the first four tries, and is tried within 800 ms of being whole
   again. A device that has stayed whole for 800 ms ends this, and its
-  death is waited for 50 ms.
+  death is waited for 50 ms. A device that is replaced without having
+  failed, as at every flush of a stream on which a `prepare` once left a
+  device dead, has not died at once: its replacement is waited for 50 ms.
 - `pa_stream_write` accepts a short prefix when the ring cannot take the
   whole buffer. Soloist writes 32 KiB and will not uncork if the call
   fails.
@@ -753,7 +755,10 @@ an audio device:
   that stays away for 50 ms leaves the try to the timer; with the
   hand-over file there the device is given up and nothing is tried; a
   flush that runs after the disconnect waits for no close;
-  under a stream that plays the loop's next turn and the timer do it);
+  under a stream that plays the loop's next turn and the timer do it; a
+  device that is replaced at a flush without having failed is waited for
+  from the first wait of the row, and one that is in error at that flush
+  goes on with the row);
 - operations that still wait when their stream or context goes (a cork,
   a flush, a timing update and the calls on the context each hold what
   they run on; a stream that is no longer connected opens no card; an
@@ -802,7 +807,10 @@ and at another; what is written about a device that is not opened, and
 how often; the waits between the tries; a device that opens and dies at
 once, which is waited for as one that is not opened, with a refused open
 in between as one more step, and from the first wait again once a device
-has stayed whole for 800 ms; a device that dies in the moment
+has stayed whole for 800 ms; a stream whose every flush replaces its
+device, flushed five times in a row, with each replacement waited for
+50 ms while it plays and made inside the flush while it is paused; a
+device that dies in the moment
 of a hand-over; a paused stream that is flushed with a dead device, which
 has the card open again, not started, when the flush returns, and plays
 what is then filled; a close that does not return; the positions the client is told while

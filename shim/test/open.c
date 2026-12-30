@@ -985,6 +985,62 @@ dies_at_once(pa_context *context)
 }
 
 /*
+ * A stream whose every flush replaces its device, as after a prepare that
+ * once left a device dead on it, with ALSA itself and a device that is
+ * whole. Flushed while it plays, five times in a row, each replacement is
+ * waited for 50 ms: a device that is replaced without having failed has not
+ * died at once, however lately it was opened. The call that takes the
+ * device away is the one the loop's next turn makes. Paused and then
+ * emptied, as Soloist changes a track, the device is replaced inside the
+ * flush and no timer is left.
+ */
+static void
+replaced_at_each_flush(pa_context *context)
+{
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
+    pa_stream *stream;
+    char what[96];
+    unsigned k;
+
+    check("replaced: the device is added",
+          add_config("pcm.whole48 { type shim_fixed  rate 48000  period 1024  periods 8 }\n"), 0);
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:whole48", 1);
+    unsetenv("APULSE_YIELD_PATH");
+    said_begin();
+    stream = pa_stream_new(context, "replaced at each flush", &spec, NULL);
+    check("replaced: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    check("replaced: the device is open", stream->pcm != NULL, 1);
+    stream->drop_unsafe = 1;
+    for (k = 0; k < 5; k++)
+    {
+        flushed(stream);
+        snprintf(what, sizeof(what), "replaced: flush %u asks for the device to be taken away", k + 1);
+        check(what, stream->reopen_due, 1);
+        stream->reopen_due = 0;
+        stream_reopen_pcm(stream);
+        snprintf(what, sizeof(what), "replaced: the wait after flush %u", k + 1);
+        check(what, wait_set(stream), 50);
+        timer_due(context, stream);
+        snprintf(what, sizeof(what), "replaced: the device is open again after flush %u", k + 1);
+        check(what, stream->pcm != NULL, 1);
+    }
+    told_to(stream, 1);
+    for (k = 0; k < 5; k++)
+    {
+        flushed(stream);
+        snprintf(what, sizeof(what), "replaced, paused: the device is open after flush %u", k + 1);
+        check(what, stream->pcm != NULL, 1);
+        snprintf(what, sizeof(what), "replaced, paused: no timer is left after flush %u", k + 1);
+        check(what, wait_set(stream), -1);
+    }
+    said_end();
+    check("replaced: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
+}
+
+/*
  * The card is handed over in the moment the device is found dead, with
  * ALSA itself; the function is the one the I/O path defers for a dead
  * device. The device is given up as at every hand-over, and the library
@@ -1777,6 +1833,7 @@ int main(int argc, char **argv)
     waits_grow(context, "plug:no_device_of_this_name", "unknown name");
     waits_grow(context, "held48", "refusing device");
     dies_at_once(context);
+    replaced_at_each_flush(context);
     dead_device_handed_over(context, 0);
     dead_device_handed_over(context, 1);
     dead_at_a_paused_flush(context);
