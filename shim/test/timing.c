@@ -1,4 +1,15 @@
+/*
+ * The library's one wait, for a close that is on its way, is made through
+ * the test: a test can let a close it holds go from inside that wait, so
+ * that the order of the two does not hang on how fast the machine is.
+ */
+#include <time.h>
+
+static int wait_step(const struct timespec *step, struct timespec *left);
+
+#define nanosleep wait_step
 #include "../src/stream.c"
+#undef nanosleep
 
 #include "timer_note.h"
 
@@ -136,25 +147,30 @@ int __wrap_snd_pcm_drop(snd_pcm_t *pcm)
 }
 
 static unsigned close_calls;
-/* A close does not return for as long as the test holds it, and takes
- * the milliseconds the test gives it. */
+/* A close does not return for as long as the test holds it. */
 static int close_held;
-static int close_slow_ms;
+/* The library's next wait for a close lets the held close go, and sees it
+ * back before it returns. */
+static int close_let_go_in_wait;
 
 int __wrap_snd_pcm_close(snd_pcm_t *pcm)
 {
-    int slow = __sync_fetch_and_add(&close_slow_ms, 0);
-
     (void)pcm;
-    if (slow)
-    {
-        struct timespec takes = {0, slow * 1000L * 1000L};
-
-        nanosleep(&takes, NULL);
-    }
     while (__sync_fetch_and_add(&close_held, 0))
         sched_yield();
     __sync_fetch_and_add(&close_calls, 1);
+    return 0;
+}
+
+static int
+wait_step(const struct timespec *step, struct timespec *left)
+{
+    if (!close_let_go_in_wait)
+        return nanosleep(step, left);
+    close_let_go_in_wait = 0;
+    __sync_fetch_and_sub(&close_held, 1);
+    while (__sync_fetch_and_add(&pcm_closes_in_flight, 0))
+        sched_yield();
     return 0;
 }
 
@@ -1626,16 +1642,22 @@ dead_device_cases(pa_context *context)
      * took the timer away, so the flush is the try: it waits for the close
      * and then tries the card. */
     stream = dead_device_stream(context, "died, paused and emptied, the close on its way");
-    __sync_fetch_and_add(&close_slow_ms, 20);
+    __sync_fetch_and_add(&close_held, 1);
     device_dies(context, stream);
     run_deferred(context);
     run_operation(stream, cork_run, 1);
     opens = open_calls;
     check("the close on its way: it has not returned at the flush", __sync_fetch_and_add(&pcm_closes_in_flight, 0), 1);
+    close_let_go_in_wait = 1;
     run_operation(stream, flush_run, 0);
-    check("the close on its way: the flush waited for it", __sync_fetch_and_add(&pcm_closes_in_flight, 0), 0);
-    check("the close on its way: and tried the card, once", open_calls - opens, 1);
-    __sync_fetch_and_sub(&close_slow_ms, 20);
+    check("the close on its way: the flush waited, and the close was let go in that wait", close_let_go_in_wait, 0);
+    if (close_let_go_in_wait)
+    {
+        close_let_go_in_wait = 0;
+        __sync_fetch_and_sub(&close_held, 1);
+    }
+    check("the close on its way: it was back when the flush returned", __sync_fetch_and_add(&pcm_closes_in_flight, 0), 0);
+    check("the close on its way: and the flush tried the card, once", open_calls - opens, 1);
     closes_done();
     dead_device_end(stream);
 
