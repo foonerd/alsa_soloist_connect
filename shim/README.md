@@ -518,7 +518,12 @@ rely on is the same for both.
   what the card is after the question. One that does not say what it
   holds and has not run dry leaves the position it last told. The same
   holds at a hand-over. While the stream is paused the card is not
-  asked. While the hand-over file keeps a stream
+  asked. When Soloist asks about a card that is gone or suspended, which
+  does not say what it holds, the position it last told stands as well:
+  the card has not played what it held. Any other card that does not
+  say, and has not run dry, is taken to hold nothing when Soloist asks,
+  so that a card which plays and cannot say keeps its position moving.
+  While the hand-over file keeps a stream
   off the card, and with a hand-over file named while the stream's last
   try found the card held by another program, Soloist is told 0 for both
   positions ([Sharing the card](#sharing-the-card-with-another-player));
@@ -718,7 +723,11 @@ an audio device:
   again while the stream is paused or when it is paused once more; a
   device that had run dry by the pause counts as played out, marked so
   before or found dry by the question of the pause, and one that does
-  not say leaves the position it last told);
+  not say leaves the position it last told; a client's question about a
+  device that is gone or suspended leaves the position it last told, for
+  the question and for a pause or a hand-over after it, while one found
+  dry by the question holds nothing and a running one that does not say
+  is taken to hold nothing);
 - timing precision;
 - drain and recovery (a device that ran dry and is then paused has all
   it was given counted, as when it is recovered first; a recovery under

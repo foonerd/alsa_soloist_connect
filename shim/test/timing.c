@@ -262,6 +262,103 @@ run_operation(pa_stream *stream, void (*run)(pa_operation *), uint32_t value)
     run(operation);
 }
 
+/*
+ * The client asks about a device that does not say what it holds. One that
+ * has run dry holds nothing. One that is gone, or suspended, holds what it
+ * held when it last said and has not played it: the position it last told
+ * stands, for the question and for a pause or a hand-over that comes after
+ * it. Of any other device that does not say nothing is known, and it is
+ * taken to hold nothing, as before: it may be one that plays and cannot
+ * say, and its position would stand for as long as it played.
+ */
+static void
+silent_device_asked(pa_context *context)
+{
+    static const struct {
+        const char *name;
+        snd_pcm_state_t state;
+        int error;
+    } gone[] = {
+        {"gone", SND_PCM_STATE_DISCONNECTED, -ENODEV},
+        {"gone, with the error of a hardware card", SND_PCM_STATE_DISCONNECTED, -EBADFD},
+        {"suspended", SND_PCM_STATE_SUSPENDED, -ESTRPIPE},
+    };
+    const int64_t second = 48000 * 8;
+    pa_stream *stream;
+    char what[128];
+    unsigned k;
+
+    for (k = 0; k < sizeof(gone) / sizeof(gone[0]); k++) {
+        /* Asked, and asked again once a device says what it holds. */
+        stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+        stream->timing.write_index = second;
+        pcm_delay = 24000;
+        shim_stream_update_timing(stream);
+        pcm_state = gone[k].state;
+        delay_error = gone[k].error;
+        shim_stream_update_timing(stream);
+        snprintf(what, sizeof(what), "asked, %s: the position it last told stands", gone[k].name);
+        check(what, stream->timing.read_index, second / 2);
+        pcm_state = SND_PCM_STATE_RUNNING;
+        delay_error = 0;
+        pcm_delay = 0;
+        shim_stream_update_timing(stream);
+        snprintf(what, sizeof(what), "asked, %s: the count goes on when the device says again", gone[k].name);
+        check(what, stream->timing.read_index, second);
+        free_stream(stream);
+
+        /* Paused after that question. */
+        stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+        stream->timing.write_index = second;
+        pcm_delay = 24000;
+        shim_stream_update_timing(stream);
+        pcm_state = gone[k].state;
+        delay_error = gone[k].error;
+        shim_stream_update_timing(stream);
+        run_operation(stream, cork_run, 1);
+        shim_stream_update_timing(stream);
+        snprintf(what, sizeof(what), "asked, %s, then paused: the pause holds the position it last told", gone[k].name);
+        check(what, stream->timing.read_index, second / 2);
+        free_stream(stream);
+
+        /* Handed over after that question. */
+        stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+        stream->timing.write_index = second;
+        pcm_delay = 24000;
+        shim_stream_update_timing(stream);
+        pcm_state = gone[k].state;
+        delay_error = gone[k].error;
+        shim_stream_update_timing(stream);
+        setenv("APULSE_YIELD_PATH", "/dev/null", 1);
+        shim_stream_maybe_yield(stream);
+        snprintf(what, sizeof(what), "asked, %s, then handed over: the position it last told is held", gone[k].name);
+        check(what, stream->timing.read_index, second / 2);
+        setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
+        free_stream(stream);
+    }
+
+    /* The device ran dry and the client's question is the one that finds
+     * it: it holds nothing. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    stream->timing.write_index = second;
+    pcm_delay = 24000;
+    shim_stream_update_timing(stream);
+    delay_finds_dry = 1;
+    shim_stream_update_timing(stream);
+    check("asked, found dry by the question: all the device was given is played", stream->timing.read_index, second);
+    free_stream(stream);
+
+    /* A device that runs and does not say. */
+    stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    stream->timing.write_index = second;
+    pcm_delay = 24000;
+    shim_stream_update_timing(stream);
+    delay_error = -EIO;
+    shim_stream_update_timing(stream);
+    check("asked, a running device that does not say: it is taken to hold nothing", stream->timing.read_index, second);
+    free_stream(stream);
+}
+
 static void
 lifecycle_cases(pa_context *context)
 {
@@ -545,6 +642,8 @@ lifecycle_cases(pa_context *context)
     check("pause, no device: the position it last told stands", stream->timing.read_index, second / 2);
     stream->pcm = (snd_pcm_t *)&pcm_token;
     free_stream(stream);
+
+    silent_device_asked(context);
 }
 
 static void

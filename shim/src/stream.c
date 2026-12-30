@@ -1396,15 +1396,38 @@ stream_clock_hold(pa_stream *s)
 }
 
 /*
- * What the stream has played: what the client wrote, less what the library
- * still holds and what the device says it still holds.
+ * The device did not say what it holds. 1 when it is not counted and the
+ * position it last told stands, 0 when it is taken to hold nothing.
  *
- * A device that does not say is taken to hold nothing, which is so for one
- * that ran dry. With must_tell only a device that has run dry is taken so:
- * any other that does not say is not counted at all, and the position it
- * last told stands. Whether it has run dry is read after the question and
- * not before it: a device can read as running until it is asked, as dmix
- * does, and the question that finds it dry says Broken pipe.
+ * A device that has run dry holds nothing. Whether it has is read here,
+ * after the question and not before it: a device can read as running until
+ * it is asked, as dmix does, and the question that finds it dry says Broken
+ * pipe. A device that is gone, or suspended, holds what it held when it
+ * last said and has not played it. Of any other nothing is known. Where
+ * the count is about to be stopped (must_tell) it is not counted. At a
+ * question of the client it is taken to hold nothing: it may be a device
+ * that plays and cannot say, and its position would stand for as long as
+ * it played.
+ */
+static int
+stream_silent_device_stands(pa_stream *s, int must_tell)
+{
+    snd_pcm_state_t state;
+
+    if (!s->pcm)
+        return must_tell;
+    state = snd_pcm_state(s->pcm);
+    if (state == SND_PCM_STATE_XRUN)
+        return 0;
+    return must_tell || state == SND_PCM_STATE_DISCONNECTED ||
+           state == SND_PCM_STATE_SUSPENDED;
+}
+
+/*
+ * What the stream has played: what the client wrote, less what the library
+ * still holds and what the device says it still holds. A device that does
+ * not say either leaves the position it last told or is taken to hold
+ * nothing, by what it is.
  */
 static int64_t
 stream_sample_played(pa_stream *s, int must_tell)
@@ -1423,8 +1446,7 @@ stream_sample_played(pa_stream *s, int must_tell)
     if (s->pcm && snd_pcm_delay(s->pcm, &delay) == 0) {
         if (delay > 0)
             queued += (size_t)delay * fs;
-    } else if (must_tell &&
-               !(s->pcm && snd_pcm_state(s->pcm) == SND_PCM_STATE_XRUN)) {
+    } else if (stream_silent_device_stands(s, must_tell)) {
         return s->clock_last_played_bytes;
     }
 
