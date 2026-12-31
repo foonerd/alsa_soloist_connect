@@ -2,6 +2,10 @@
 
 All notable changes to the Soloist ALSA shim, `libpulse.so.0` for Spotify Soloist on ALSA. The format follows Keep a Changelog; versions follow Semantic Versioning. Each version is a release `shim-v<version>` on this repository; the Volumio plugin pins one of them and has its own changelog.
 
+## Unreleased
+
+- **The first open of a card no longer fails where PulseAudio's ALSA plug-ins are installed.** ALSA runs the hooks of its configuration at the first lookup a process makes in it, and takes them out whether they ran or failed. PulseAudio's hook loads a module that asks `libpulse` for names this library does not have, so in Soloist's process it fails. The first lookup was the first open of the card: after every start of Soloist that open failed with `No such file or directory` (ALSA: `Cannot open shared library libasound_module_conf_pulse.so`), and playback began at the library's next try. Seen on Volumio 3; any system with those plug-ins has the hook. The library now looks the device up before it opens it: a hook that cannot run fails that lookup and is gone, the open succeeds, and the diagnostics say once what ALSA said.
+
 ## [0.2.15] - 2026-12-30
 
 - **The wait for a close goes by the clock.** At a flush the library waits up to 50 ms for a close that is still on its way before it tries the card. The wait counted its sleeps of a millisecond, and a sleep that a signal cut short counted as a whole one: with many signals the wait ended before its time, as it does for a close that stays away, and the flush did not try the card. The wait is now the time that has passed.

@@ -5,6 +5,9 @@
  * is not opened, and what the library writes about each, and how often.
  *
  *   shim_open_test MODULE     MODULE is the built pcm_fixed module
+ *   shim_open_test MODULE failing-hook
+ *                             the first open of a process whose ALSA
+ *                             configuration has a hook that cannot run
  */
 #include "../src/stream.c"
 
@@ -1922,12 +1925,70 @@ idle_hand_over(pa_threaded_mainloop *mainloop, pa_context *context)
     unsetenv("APULSE_YIELD_PATH");
 }
 
+/*
+ * A configuration with a hook that cannot run in this process, as
+ * PulseAudio's cannot in Soloist's where its ALSA plug-ins are installed:
+ * the module it names cannot be loaded. ALSA runs a hook at the first lookup
+ * that is made in its configuration and takes it out, run or failed, so the
+ * hook fails one lookup of the process and no more. The first open of a
+ * device must not be that lookup. This is a process of its own for that
+ * reason: nothing has been looked up before.
+ */
+static int
+failing_hook(const char *module)
+{
+    static const char hook[] =
+        "hook_func.shim_test_cannot_load {\n"
+        "    lib \"/nonexistent/shim-test-hook.so\"\n"
+        "    func \"shim_test_hook\"\n"
+        "}\n"
+        "@hooks [ { func shim_test_cannot_load } ]\n";
+    pa_threaded_mainloop *mainloop;
+    pa_context *context;
+    snd_pcm_uframes_t period, buffer;
+    const char *said;
+
+    setenv("APULSE_DIAG", "1", 1);
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
+    unsetenv("APULSE_YIELD_PATH");
+    check("the hook is added", add_config(hook), 0);
+    check("the test device is added", add_device(module), 0);
+    mainloop = pa_threaded_mainloop_new();
+    context = pa_context_new(pa_threaded_mainloop_get_api(mainloop), "open-test");
+
+    said_begin();
+    play_at(context, 48000, &period, &buffer);
+    said = said_end();
+    check("first open: the device's period", period, 1024);
+    check("first open: no open failed", lines_with(said, " failed: "), 0);
+    check("first open: the failed lookup is written once",
+          lines_with(said, "a lookup in alsa's configuration failed before it"), 1);
+    check("first open: with the lookup's error and what ALSA said of the hook",
+          lines_with(said, "failed before it: No such file or directory"
+                           " (ALSA: Cannot open shared library /nonexistent/shim-test-hook.so"), 1);
+
+    said_begin();
+    play_at(context, 48000, &period, &buffer);
+    said = said_end();
+    check("second open: the device's period", period, 1024);
+    check("second open: no open failed", lines_with(said, " failed: "), 0);
+    check("second open: nothing of the configuration", lines_with(said, "alsa's configuration"), 0);
+
+    pa_context_unref(context);
+    pa_threaded_mainloop_free(mainloop);
+    snd_config_update_free_global();
+    printf("open failing-hook: %u checks, %u failures\n", checks, failures);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
     pa_context *context;
     snd_pcm_uframes_t period, buffer;
 
+    if (argc == 3 && !strcmp(argv[2], "failing-hook"))
+        return failing_hook(argv[1]);
     if (argc != 2)
         return 2;
     /* The library writes its lines only with this set, and reads it once. */

@@ -796,6 +796,44 @@ pcm_holders_note(char *buf, size_t buflen)
     globfree(&g);
 }
 
+/*
+ * ALSA runs the hooks of its configuration at the first lookup that is made
+ * in it, and takes them out of it whether they ran or failed. A hook that
+ * cannot run in this process therefore fails one lookup, the first, and no
+ * later one. PulseAudio's hook is such a one wherever its ALSA plug-ins are
+ * installed: its module asks libpulse for names this library does not have.
+ * The first lookup of a process was the first open of the card, and that
+ * open failed for it.
+ *
+ * So the device is looked up here before it is opened, as the open itself
+ * looks it up. A hook that cannot run fails this lookup and is gone; the
+ * open that follows does not meet it. The lookup's error and what ALSA said
+ * of it are given back for the line that is written when the open then
+ * succeeds. A lookup that fails for the device's own sake is followed by an
+ * open that fails and says why, so nothing is said of it here.
+ */
+static int
+stream_look_up_device(const char *dev, char *said, size_t saidlen)
+{
+    snd_config_t *found = NULL;
+    int err;
+
+    said[0] = '\0';
+    alsa_said[0] = '\0';
+    snd_lib_error_set_handler(keep_alsa);
+    err = snd_config_update();
+    if (err >= 0)
+        err = snd_config_search_definition(snd_config, "pcm", dev, &found);
+    snd_lib_error_set_handler(NULL);
+    if (err >= 0) {
+        if (found)
+            snd_config_delete(found);
+        return 0;
+    }
+    snprintf(said, saidlen, "%s", alsa_said);
+    return err;
+}
+
 static int
 stream_open_pcm(pa_stream *s)
 {
@@ -808,6 +846,8 @@ stream_open_pcm(pa_stream *s)
     struct pollfd *fds;
     const char *dev = shim_playback_device();
     const char *why = NULL;
+    char looked_said[sizeof(alsa_said)];
+    int looked;
 
     if (s->pcm)
         return 0;
@@ -816,6 +856,7 @@ stream_open_pcm(pa_stream *s)
     if (stream_close_holds(s))
         return -1;
 
+    looked = stream_look_up_device(dev, looked_said, sizeof(looked_said));
     alsa_said[0] = '\0';
     snd_lib_error_set_handler(keep_alsa);
     err = snd_pcm_open(&s->pcm, dev, SND_PCM_STREAM_PLAYBACK, 0);
@@ -846,6 +887,11 @@ stream_open_pcm(pa_stream *s)
                      alsa_said[0] ? ")" : "");
         return -1;
     }
+    if (looked < 0)
+        shim_log("pcm open %s: a lookup in alsa's configuration failed before it: %s%s%s%s\n",
+                 dev, snd_strerror(looked),
+                 looked_said[0] ? " (ALSA: " : "", looked_said,
+                 looked_said[0] ? ")" : "");
 
     snd_pcm_hw_params_malloc(&hw);
     snd_pcm_hw_params_any(s->pcm, hw);

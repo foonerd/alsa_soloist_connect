@@ -139,6 +139,25 @@ int __wrap_snd_pcm_nonblock(snd_pcm_t *pcm, int nonblock)
     return 0;
 }
 
+/*
+ * The lookup before an open: no configuration is read for the stand-in
+ * device, and it is found, as the open that follows finds it. What is given
+ * back is the library's to delete.
+ */
+int __wrap_snd_config_update(void)
+{
+    return 0;
+}
+
+int __wrap_snd_config_search_definition(snd_config_t *config, const char *base,
+                                        const char *name, snd_config_t **result)
+{
+    (void)config;
+    (void)base;
+    (void)name;
+    return snd_config_top(result);
+}
+
 int __wrap_snd_pcm_drop(snd_pcm_t *pcm)
 {
     (void)pcm;

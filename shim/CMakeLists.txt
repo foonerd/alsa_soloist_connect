@@ -54,7 +54,7 @@ if(BUILD_TESTING)
     target_include_directories(shim_timing_test PRIVATE include src ${ALSA_INCLUDE_DIRS})
     target_link_libraries(shim_timing_test PRIVATE ${ALSA_LIBRARIES} m pthread)
     set_target_properties(shim_timing_test PROPERTIES LINK_FLAGS
-        "-Wl,--wrap=snd_pcm_delay,--wrap=snd_pcm_avail,--wrap=snd_pcm_state,--wrap=snd_pcm_prepare,--wrap=snd_pcm_writei,--wrap=snd_pcm_nonblock,--wrap=snd_pcm_drop,--wrap=snd_pcm_close,--wrap=snd_pcm_poll_descriptors_revents,--wrap=snd_pcm_poll_descriptors_count,--wrap=snd_pcm_open,--wrap=access,--wrap=poll,--wrap=__poll_chk")
+        "-Wl,--wrap=snd_pcm_delay,--wrap=snd_pcm_avail,--wrap=snd_pcm_state,--wrap=snd_pcm_prepare,--wrap=snd_pcm_writei,--wrap=snd_pcm_nonblock,--wrap=snd_pcm_drop,--wrap=snd_pcm_close,--wrap=snd_pcm_poll_descriptors_revents,--wrap=snd_pcm_poll_descriptors_count,--wrap=snd_pcm_open,--wrap=snd_config_update,--wrap=snd_config_search_definition,--wrap=access,--wrap=poll,--wrap=__poll_chk")
     if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_C_FLAGS MATCHES "-fsanitize=[^ ]*address")
         target_compile_options(shim_timing_test PRIVATE -fno-pie)
         set_property(TARGET shim_timing_test APPEND_STRING PROPERTY LINK_FLAGS " -no-pie")
@@ -96,7 +96,10 @@ if(BUILD_TESTING)
     endif()
     add_dependencies(shim_open_test shim_test_pcm_fixed)
     add_test(NAME open-held-device COMMAND shim_open_test $<TARGET_FILE:shim_test_pcm_fixed>)
-    set_tests_properties(open-held-device PROPERTIES TIMEOUT 30)
+    # A process of its own: ALSA runs a configuration hook at the first
+    # lookup a process makes, and that is what this one is about.
+    add_test(NAME open-failing-hook COMMAND shim_open_test $<TARGET_FILE:shim_test_pcm_fixed> failing-hook)
+    set_tests_properties(open-held-device open-failing-hook PROPERTIES TIMEOUT 30)
 
     # The tests read what each timer of the library was set for
     # (test/timer_note.h).

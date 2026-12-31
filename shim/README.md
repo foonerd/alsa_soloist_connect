@@ -497,6 +497,14 @@ rely on is the same for both.
 - The open format is the client format at the client rate. Exact rate or
   the open fails. A `plug` in the device string is the converter; this
   library does not pick S16 or S32 and does not `set_rate_near`.
+- The open of a card does not pay for a hook of ALSA's configuration
+  that cannot run in Soloist's process. ALSA runs the hooks at the first
+  lookup a process makes in its configuration and takes them out, run or
+  failed. Where PulseAudio's ALSA plug-ins are installed, their hook
+  loads a module that asks `libpulse` for names this library does not
+  have, and fails. The library looks the device up before it opens it:
+  the hook fails that lookup, the open succeeds, and the diagnostics say
+  once what ALSA said.
 - A device is waited on through every descriptor it gives, and is asked
   what they report as ALSA has a caller ask: with all of them at once, in
   the device's order, each with what the device asked it to be polled
@@ -657,6 +665,7 @@ and compare with the archive you unpacked.
 | `pcm open ... failed: the sample format is refused` or `the channels are refused` | the card does not take float, or the channel count, and there is no `plug` | `plughw:` instead of `hw:` |
 | `pcm open ... failed: Invalid argument (ALSA: ...)` | ALSA does not accept the device string, or a device behind it did not open | the text after `ALSA:` is what ALSA objects to; `aplay -D` with the same string prints all of it |
 | `pcm wait ... holder=NAME` then `Device or resource busy` | another player holds the card | `dmix`, or the hand-over file around the other player. With a hand-over file named Soloist reports `playing` while it waits, and whoever shares the card by hand-over is expected to let go of it then |
+| `pcm open ...: a lookup in alsa's configuration failed before it: No such file or directory (ALSA: Cannot open shared library libasound_module_conf_pulse.so ...)`, once after a start | PulseAudio's ALSA plug-ins are installed, and their configuration hook cannot run in Soloist's process | nothing: the card is open and plays. The line says what ALSA said |
 | Sound at the wrong speed, pitched | a chain in front of the card opened a different rate or format | give the library the `plughw` of the card, not a chain that renegotiates |
 | The Spotify slider does nothing | `APULSE_EXTERNAL_VOLUME=1` with nothing driving the mixer | unset it, or drive the mixer from Soloist's volume events |
 | Too loud or too quiet against other sources | levels differ by design | `APULSE_OUTPUT_TRIM_DB` |
@@ -715,7 +724,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Fourteen tests. Thirteen use controlled ALSA responses without opening
+Fifteen tests. Thirteen use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -844,6 +853,13 @@ refuses to say what they report unless it is asked with both, in its
 order, each with what it asked for: it plays, polled for room and again
 after it was polled for nothing, and when its second descriptor hangs up
 it is found dead and opened again as the device with one is.
+
+The fifteenth is a process of its own, because it is about the first
+lookup a process makes in ALSA's configuration. The configuration has a
+hook whose module cannot be loaded, as PulseAudio's cannot in Soloist's
+process where its ALSA plug-ins are installed. The first open of the
+process succeeds, what ALSA said of the hook is written once, and the
+next open says nothing of it.
 
 CI runs them in the same container on every push, and once more under
 the address sanitizer, which stops a test at the first use of memory
