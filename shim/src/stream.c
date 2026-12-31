@@ -240,15 +240,49 @@ stream_descriptor_error(pa_stream *s)
     return bad;
 }
 
+/*
+ * Why a device was last left with nothing more to play (s->unfed). A device
+ * runs empty for one of three reasons, and only the last is the library's
+ * lateness. The stream was paused and flushed: nothing more was owed to the
+ * device, it played out what it held and stopped. The client had written
+ * nothing more: the library gave the device the last of what it held. Or
+ * the device was being given audio, or the silence of a paused stream, and
+ * ran empty all the same: an underrun.
+ *
+ * The reason stands from the moment the library stops giving until the
+ * device takes frames again, and not for as long as the stream is in the
+ * state that made it. A device may be found empty only when it is next
+ * asked for room, and by then the stream plays again and holds audio.
+ */
+#define UNFED_PAUSED 1
+#define UNFED_CLIENT 2
+
+/* The line for a device that is found to have run empty, where it is
+ * recovered: every way of finding it comes through there. */
+static void
+stream_say_ran_empty(pa_stream *s)
+{
+    if (s->unfed == UNFED_PAUSED)
+        shim_log("pcm ran empty: the stream was paused and flushed, the device was given nothing more\n");
+    else if (s->unfed == UNFED_CLIENT)
+        shim_log("pcm ran empty: the client had written nothing more for it\n");
+    else
+        shim_log("pcm underrun: the device ran empty while the library was feeding it (ring=%zu bytes, paused=%d)\n",
+                 s->rb ? ring_readable(s->rb) : (size_t)0, (int)s->paused);
+}
+
 static int
 stream_prepare(pa_stream *s)
 {
     snd_pcm_sframes_t avail;
+    int ran_empty;
 
     if (!s->pcm)
         return -1;
-    if (s->clock_running && !s->paused &&
-        snd_pcm_state(s->pcm) == SND_PCM_STATE_XRUN)
+    ran_empty = snd_pcm_state(s->pcm) == SND_PCM_STATE_XRUN;
+    if (ran_empty)
+        stream_say_ran_empty(s);
+    if (ran_empty && s->clock_running && !s->paused)
         stream_played_bytes(s);
     stream_clock_freeze(s);
     if (snd_pcm_prepare(s->pcm) < 0) {
@@ -367,6 +401,8 @@ io_cb(pa_mainloop_api *a, pa_io_event *e, int fd, pa_io_event_flags_t events,
         }
         memset(s->io_buf, 0, (size_t)avail * s->alsa_fs);
         wr = snd_pcm_writei(s->pcm, s->io_buf, (snd_pcm_uframes_t)avail);
+        if (wr > 0)
+            s->unfed = 0;
         if (wr < 0 && wr != -EAGAIN && stream_prepare(s) < 0)
             stream_schedule_reopen(s);
         return;
@@ -376,6 +412,7 @@ io_cb(pa_mainloop_api *a, pa_io_event *e, int fd, pa_io_event_flags_t events,
     if (got < fs) {
         shim_stream_set_output(s, 0);
         stream_arm_underflow(s);
+        s->unfed = UNFED_CLIENT;
         return;
     }
     got = (got / fs) * fs;
@@ -391,12 +428,14 @@ io_cb(pa_mainloop_api *a, pa_io_event *e, int fd, pa_io_event_flags_t events,
         return;
     }
     if (wr > 0) {
+        s->unfed = 0;
         if (!s->pcm_started && snd_pcm_state(s->pcm) == SND_PCM_STATE_RUNNING)
             s->pcm_started = 1;
         ring_drop(s->rb, (size_t)wr * fs);
         if (ring_readable(s->rb) < fs) {
             shim_stream_set_output(s, 0);
             stream_arm_underflow(s);
+            s->unfed = UNFED_CLIENT;
         }
         stream_clock_start(s);
         if (s->started_cb)
@@ -1836,6 +1875,9 @@ flush_run(pa_operation *op)
             stream_try_at_flush(s);
     }
     shim_stream_set_output(s, 0);
+    /* The device is given nothing more: for a paused stream until it is
+     * told to play, for one that plays until the client writes. */
+    s->unfed = s->paused ? UNFED_PAUSED : UNFED_CLIENT;
     if (op->cb)
         ((pa_stream_success_cb_t)op->cb)(s, 1, op->userdata);
     shim_op_done(op);

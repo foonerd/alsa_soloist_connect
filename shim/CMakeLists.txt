@@ -72,7 +72,8 @@ if(BUILD_TESTING)
     add_test(NAME timing-loop-timer COMMAND shim_timing_test loop-timer)
     add_test(NAME timing-first-write COMMAND shim_timing_test first-write)
     add_test(NAME timing-held-positions COMMAND shim_timing_test held-positions)
-    set_tests_properties(timing-completion timing-lifecycle timing-precision timing-drain timing-dryspell timing-idle timing-dead-device timing-pending timing-paused-idle timing-waiting timing-loop-timer timing-first-write timing-held-positions PROPERTIES TIMEOUT 30)
+    add_test(NAME timing-ran-empty COMMAND shim_timing_test ran-empty)
+    set_tests_properties(timing-completion timing-lifecycle timing-precision timing-drain timing-dryspell timing-idle timing-dead-device timing-pending timing-paused-idle timing-waiting timing-loop-timer timing-first-write timing-held-positions timing-ran-empty PROPERTIES TIMEOUT 30)
 
     # The open of the device, against ALSA itself, on a test device that is
     # held at one rate and one period (test/pcm_fixed.c).

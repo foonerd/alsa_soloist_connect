@@ -175,6 +175,9 @@ struct pa_stream {
     int reopen_due;
     int reopen_wait;
     int pcm_started;
+    /* Why the device was last left with nothing more to play; 0 while it
+     * is given what there is. Stands until the device takes frames. */
+    int unfed;
     int first_write_pending;
     int drop_unsafe;
     pa_time_event *underflow_ev;

@@ -11,6 +11,7 @@ static int wait_step(const struct timespec *step, struct timespec *left);
 #include "../src/stream.c"
 #undef nanosleep
 
+#include "said.h"
 #include "timer_note.h"
 
 #include <errno.h>
@@ -3080,10 +3081,240 @@ loop_timer_cases(pa_threaded_mainloop *mainloop, pa_context *context)
     printf("loop timer: %u calls of poll for twenty timers, %u of them without a wait before the timer was due\n", polls, early);
 }
 
+/*
+ * A device that ran empty is recovered the same way whatever emptied it,
+ * and the library says which it was, because only one of the three is its
+ * own lateness. The stream was paused and flushed, and the device was owed
+ * nothing more. Or the client had written nothing more. Or the device was
+ * being given audio, or silence, and ran empty all the same: an underrun.
+ *
+ * The reason stands from the moment the library stops giving until the
+ * device takes frames again. A device may be found empty only when it is
+ * next asked for room, and by then the stream plays again and holds audio.
+ */
+static const char *
+found_by_the_poll(pa_context *context, pa_stream *stream)
+{
+    said_begin();
+    keep_begin(context);
+    shim_stream_poll_error(stream);
+    keep_end(context);
+    return said_end();
+}
+
+/* The device is asked for room, as the loop asks it when it may write. */
+static const char *
+found_by_the_question(pa_context *context, pa_stream *stream)
+{
+    said_begin();
+    keep_begin(context);
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    keep_end(context);
+    return said_end();
+}
+
+/* The device has played all it was given and has stopped. */
+static void
+device_ran_empty(void)
+{
+    pcm_state = SND_PCM_STATE_XRUN;
+    delay_error = -EPIPE;
+    avail_after_prepare = 1024;
+}
+
+/* The device runs, as one does that was written to. */
+static void
+device_runs(void)
+{
+    pcm_state = SND_PCM_STATE_RUNNING;
+    delay_error = 0;
+    pcm_delay = 0;
+}
+
+/* The stream of playing_stream(), with the call its first write left made. */
+static pa_stream *
+ran_empty_stream(pa_context *context, const char *name)
+{
+    pa_stream *stream;
+
+    keep_begin(context);
+    stream = playing_stream(context, name);
+    keep_end(context);
+    run_deferred(context);
+    return stream;
+}
+
+static void
+ran_empty_end(pa_context *context, pa_stream *stream)
+{
+    run_deferred(context);
+    avail_after_prepare = -1;
+    device_runs();
+    pcm_avail = 1024;
+    check("ran empty: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+}
+
+static void
+ran_empty_cases(pa_context *context)
+{
+    const size_t piece = sizeof(dead_piece);
+    pa_stream *stream;
+    const char *said;
+    unsigned frames;
+
+    /* Paused and flushed, as Soloist does when playback moves away and
+     * before the next track: the device is given nothing more, plays out
+     * what it holds and stops. The poll reports it. */
+    stream = ran_empty_stream(context, "ran empty: paused and flushed");
+    run_operation(stream, cork_run, 1);
+    run_operation(stream, flush_run, 0);
+    device_ran_empty();
+    said = found_by_the_poll(context, stream);
+    check("paused and flushed: the poll's line", lines_with(said, "poll error, pcm XRUN"), 1);
+    check("paused and flushed: said so",
+          lines_with(said, "pcm ran empty: the stream was paused and flushed, the device was given nothing more"), 1);
+    check("paused and flushed: not the client's", lines_with(said, "the client had written nothing more"), 0);
+    check("paused and flushed: not an underrun", lines_with(said, "pcm underrun"), 0);
+    check("paused and flushed: the device is prepared", pcm_state, SND_PCM_STATE_PREPARED);
+
+    /* The reason does not outlive the frames the device takes next. The
+     * stream is filled and told to play, the device takes a period and
+     * runs, and runs empty with audio held for it: an underrun. */
+    run_deferred(context);
+    check("after the recovery: the fill", pa_stream_write(stream, dead_piece, piece, NULL, 0, PA_SEEK_RELATIVE), 0);
+    keep_begin(context);
+    run_operation(stream, cork_run, 0);
+    keep_end(context);
+    frames = writei_frames;
+    run_deferred(context);
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("after the recovery: the device took a period", writei_frames - frames, 1024);
+    device_runs();
+    device_ran_empty();
+    said = found_by_the_poll(context, stream);
+    check("after the recovery: an underrun, with what was held",
+          lines_with(said, "pcm underrun: the device ran empty while the library was feeding it (ring=8192 bytes, paused=0)"), 1);
+    check("after the recovery: the pause is not said again", lines_with(said, "pcm ran empty"), 0);
+    ran_empty_end(context, stream);
+
+    /* Paused and flushed, then filled and told to play before anything
+     * asked the device: the question of room is what finds it empty. The
+     * stream plays and holds audio by then, and it was the pause all the
+     * same. */
+    stream = ran_empty_stream(context, "ran empty: found at the next write");
+    run_operation(stream, cork_run, 1);
+    run_operation(stream, flush_run, 0);
+    device_ran_empty();
+    pcm_avail = -EPIPE;
+    check("found at the next write: the fill", pa_stream_write(stream, dead_piece, piece, NULL, 0, PA_SEEK_RELATIVE), 0);
+    keep_begin(context);
+    run_operation(stream, cork_run, 0);
+    keep_end(context);
+    run_deferred(context);
+    said = found_by_the_question(context, stream);
+    check("found at the next write: the question's line", lines_with(said, "avail Broken pipe"), 1);
+    check("found at the next write: it was the pause",
+          lines_with(said, "pcm ran empty: the stream was paused and flushed, the device was given nothing more"), 1);
+    check("found at the next write: not an underrun", lines_with(said, "pcm underrun"), 0);
+    ran_empty_end(context, stream);
+
+    /* The stream plays and the client writes nothing more: the device is
+     * given the last of what the library holds and plays it out. */
+    stream = ran_empty_stream(context, "ran empty: the client wrote nothing more");
+    pcm_avail = 1024;
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("nothing more written: the library holds nothing", ring_readable(stream->rb), 0);
+    device_ran_empty();
+    said = found_by_the_poll(context, stream);
+    check("nothing more written: said so",
+          lines_with(said, "pcm ran empty: the client had written nothing more for it"), 1);
+    check("nothing more written: not the pause", lines_with(said, "paused and flushed"), 0);
+    check("nothing more written: not an underrun", lines_with(said, "pcm underrun"), 0);
+    ran_empty_end(context, stream);
+
+    /* The same, and the client writes again before anything asked the
+     * device: found by the question of room, with audio held. */
+    stream = ran_empty_stream(context, "ran empty: the client wrote too late");
+    pcm_avail = 1024;
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    device_ran_empty();
+    pcm_avail = -EPIPE;
+    keep_begin(context);
+    check("written too late: the write", pa_stream_write(stream, dead_piece, piece, NULL, 0, PA_SEEK_RELATIVE), 0);
+    keep_end(context);
+    run_deferred(context);
+    said = found_by_the_question(context, stream);
+    check("written too late: the question's line", lines_with(said, "avail Broken pipe"), 1);
+    check("written too late: the client had written nothing more",
+          lines_with(said, "pcm ran empty: the client had written nothing more for it"), 1);
+    check("written too late: not an underrun", lines_with(said, "pcm underrun"), 0);
+    ran_empty_end(context, stream);
+
+    /* A flush of a stream that plays empties what the library holds: the
+     * device plays out, and nothing is written. */
+    stream = ran_empty_stream(context, "ran empty: flushed while playing");
+    run_operation(stream, flush_run, 0);
+    device_ran_empty();
+    said = found_by_the_poll(context, stream);
+    check("flushed while playing: the client had written nothing more",
+          lines_with(said, "pcm ran empty: the client had written nothing more for it"), 1);
+    check("flushed while playing: not the pause", lines_with(said, "paused and flushed"), 0);
+    check("flushed while playing: not an underrun", lines_with(said, "pcm underrun"), 0);
+    ran_empty_end(context, stream);
+
+    /* The stream plays and holds audio, the device was given a period of
+     * it and runs empty: the library did not come in time. */
+    stream = ran_empty_stream(context, "ran empty: an underrun");
+    device_ran_empty();
+    said = found_by_the_poll(context, stream);
+    check("underrun: said so, with what was held",
+          lines_with(said, "pcm underrun: the device ran empty while the library was feeding it (ring=8192 bytes, paused=0)"), 1);
+    check("underrun: nothing of a device that was given nothing", lines_with(said, "pcm ran empty"), 0);
+    ran_empty_end(context, stream);
+
+    /* Paused and not flushed, the running device is fed silence. The ring
+     * ran dry before the pause, and the silence the device then took ends
+     * that: empty after it, it is an underrun of a paused stream. */
+    stream = ran_empty_stream(context, "ran empty: fed silence");
+    pcm_avail = 1024;
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("fed silence: the library holds nothing", ring_readable(stream->rb), 0);
+    run_operation(stream, cork_run, 1);
+    frames = writei_frames;
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("fed silence: the paused stream gives the device a period", writei_frames - frames, 1024);
+    device_ran_empty();
+    said = found_by_the_poll(context, stream);
+    check("fed silence: an underrun of a paused stream",
+          lines_with(said, "pcm underrun: the device ran empty while the library was feeding it (ring=0 bytes, paused=1)"), 1);
+    check("fed silence: nothing of a device that was given nothing", lines_with(said, "pcm ran empty"), 0);
+    ran_empty_end(context, stream);
+
+    /* A device in another error has not run empty, and nothing is said of
+     * that: the poll's line names its state. */
+    stream = ran_empty_stream(context, "ran empty: another error");
+    pcm_state = SND_PCM_STATE_SUSPENDED;
+    avail_after_prepare = 1024;
+    said = found_by_the_poll(context, stream);
+    check("another error: the poll's line", lines_with(said, "poll error, pcm SUSPENDED"), 1);
+    check("another error: nothing of running empty", lines_with(said, "pcm ran empty"), 0);
+    check("another error: nothing of an underrun", lines_with(said, "pcm underrun"), 0);
+    ran_empty_end(context, stream);
+}
+
 int main(int argc, char **argv)
 {
-    pa_threaded_mainloop *mainloop = pa_threaded_mainloop_new();
-    pa_context *context = pa_context_new(pa_threaded_mainloop_get_api(mainloop), "timing-test");
+    pa_threaded_mainloop *mainloop;
+    pa_context *context;
+
+    /* The library writes its lines only with this set, and reads it once,
+     * at its first line. */
+    if (argc == 2 && strcmp(argv[1], "ran-empty") == 0)
+        setenv("APULSE_DIAG", "1", 1);
+    mainloop = pa_threaded_mainloop_new();
+    context = pa_context_new(pa_threaded_mainloop_get_api(mainloop), "timing-test");
 
     setenv("APULSE_YIELD_PATH", "/nonexistent/soloist-test-yield", 1);
     if (argc == 2 && strcmp(argv[1], "completion") == 0)
@@ -3112,6 +3343,8 @@ int main(int argc, char **argv)
         first_write_cases(context);
     else if (argc == 2 && strcmp(argv[1], "held-positions") == 0)
         held_positions_cases(context);
+    else if (argc == 2 && strcmp(argv[1], "ran-empty") == 0)
+        ran_empty_cases(context);
     else
         return 2;
     pa_context_unref(context);

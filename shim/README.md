@@ -447,8 +447,11 @@ Every line the library can print:
 | `write N -> M queued=Q paused=P pcm=C` | one of the first eight writes; `M < N` is a short write, normal when the ring is nearly full |
 | `ring dry, pcm STATE delay=D wait=Wms` | Soloist stopped supplying audio; the card still holds `D` frames (`-1`: it would not say); the library looks again in `W` ms |
 | `underflow after N ms, pcm STATE delay=D` | the dry spell was real; Soloist has been told, once, `N` ms after the ring ran dry |
-| `poll error, pcm XRUN` | the card underran; recovered with one prepare, position held |
-| `avail ERR` / `writei ERR, avail=N` | an ALSA error on the I/O path; recovered with one prepare. `avail Broken pipe` is the card found run dry, and nothing is wrong: it is written at the end of a playlist, with the `underflow` line, and when a stream that was emptied (a seek, a track change) stayed paused for longer than the card holds audio and is then told to play. The card is prepared and the next audio plays |
+| `poll error, pcm XRUN` | the card ran empty and its descriptor reported it; recovered with one prepare, position held. The line that follows says why it ran empty |
+| `pcm ran empty: the stream was paused and flushed, the device was given nothing more` | by design, and nothing is lost. After a pause with a flush (playback moved to another player, a seek, a track change) the library gives the card nothing more; the card plays out what it holds and stops. Written when the card is found empty, which may be only when the stream is told to play again |
+| `pcm ran empty: the client had written nothing more for it` | Soloist gave nothing more to play, and the card played out the last of what the library held: the end of a playlist, a stall on Soloist's side, a flush of a stream that plays. Also written when Soloist writes again before the card is found empty |
+| `pcm underrun: the device ran empty while the library was feeding it (ring=N bytes, paused=P)` | an underrun. The library held `N` bytes for the card, or with `paused=1` was giving it the silence of a paused stream, and the card ran empty all the same: the library's thread did not get to write in time. Of the three this is the one that tells of a player that does not keep up |
+| `avail ERR` / `writei ERR, avail=N` | an ALSA error on the I/O path; recovered with one prepare. `avail Broken pipe` is the card found run dry, and nothing is wrong: it is written at the end of a playlist, with the `underflow` line, and when a stream that was emptied (a seek, a track change) stayed paused for longer than the card holds audio and is then told to play. The card is prepared and the next audio plays. The line that follows says why the card ran empty |
 | `pcm prepared, its descriptor still in error` | the prepare succeeded and the card's descriptor reports an error all the same: the far end of the device has gone. The handle is dead; `pcm dead, reopen scheduled` follows |
 | `pcm prepare failed` / `pcm dead, reopen scheduled` | the handle is dead; closed and reopened away from the I/O thread. Under a stream that plays the stream's timer opens the card again, 50 ms later; a device that died within 800 ms of its open is waited for longer each time, 100, 200, 400 and then 800 ms, until one has stayed whole for 800 ms; a paused stream that is flushed opens it in that flush, once the close has returned. If the hand-over file is there at that moment, `pcm close handed off keep=1` stands in the place of `pcm dead, reopen scheduled`: the dead handle is given up as at any hand-over, see [Sharing the card](#sharing-the-card-with-another-player) |
 | `pcm close handed off keep=1` | the card was released on request, position held; `keep=0` on disconnect |
@@ -467,6 +470,7 @@ side looks like now:
 ```text
 soloist-shim: ring dry, pcm RUNNING delay=3300 wait=94ms
 soloist-shim: poll error, pcm XRUN
+soloist-shim: pcm ran empty: the client had written nothing more for it
 soloist-shim: underflow after 94 ms, pcm PREPARED delay=0
 soloist-shim: pa_stream_cork
 soloist-shim: cork 1 pcm=1
@@ -557,6 +561,12 @@ rely on is the same for both.
   again. A poll error on the descriptor goes through the same recovery
   as any underrun: position sampled, clock frozen, one prepare, a line
   in the diag. The next unpaused write restarts a `PREPARED` device.
+  The recovery says why the device ran empty, because ALSA reports an
+  underrun for all of it: the stream was paused and flushed and the
+  device was given nothing more, the client had written nothing more,
+  or the device ran empty while the library was feeding it. The reason
+  is the last thing the library did before the device was found empty,
+  and it stands until the device takes frames again.
   After the prepare the descriptor is asked once more. One that reports
   an error all the same is not the descriptor of a device that ran and
   stopped: the device is dead, closed, and opened again by the stream's
@@ -724,7 +734,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Fifteen tests. Thirteen use controlled ALSA responses without opening
+Sixteen tests. Fourteen use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -817,9 +827,15 @@ an audio device:
   the connect and the count for a card that is held; for a paused
   stream whose device is dead when it is flushed, 0 for both positions
   from the first piece of the fill when the try in that flush found the
-  card held, and the count when it did not).
+  card held, and the count when it did not);
+- why a device ran empty (paused and flushed, found by the poll, or only
+  when the stream plays again and holds audio; nothing more written by
+  the client, also when it writes again before the device is found, and
+  after a flush of a stream that plays; an underrun with audio held, and
+  one of a paused stream that was fed silence; the reason gone once the
+  device has taken frames; nothing said of a device in another error).
 
-The fourteenth runs against ALSA itself, on a test device with no sound
+The fifteenth runs against ALSA itself, on a test device with no sound
 card behind it (`test/pcm_fixed.c`): the open at the device's own rate
 and at another; what is written about a device that is not opened, and
 how often; the waits between the tries; a device that opens and dies at
@@ -854,7 +870,7 @@ order, each with what it asked for: it plays, polled for room and again
 after it was polled for nothing, and when its second descriptor hangs up
 it is found dead and opened again as the device with one is.
 
-The fifteenth is a process of its own, because it is about the first
+The sixteenth is a process of its own, because it is about the first
 lookup a process makes in ALSA's configuration. The configuration has a
 hook whose module cannot be loaded, as PulseAudio's cannot in Soloist's
 process where its ALSA plug-ins are installed. The first open of the
