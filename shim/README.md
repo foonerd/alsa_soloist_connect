@@ -626,6 +626,7 @@ Soloist builds the library has been checked against:
 
 | Soloist | Names it looks up | Played through the library on |
 |---|---|---|
+| 2.1.1.27 | the 48 of `ABI.txt`, on arm64 | Debian 13 (trixie), 64-bit ARM, the system's glibc 2.41 and alsa-lib 1.2.14, `plughw` on the card, no PipeWire or PulseAudio installed, library 0.2.15 |
 | 2.1.1 | the 48 of `ABI.txt`, on x86_64, arm64 and arm32 | Volumio 4, 32-bit ARM, `plug:volumio`, library 0.2.13 |
 | 1.4.0 | not compared; none was missing at startup | Volumio 4, 32-bit ARM, `plug:volumio`, library 0.2.13 |
 | 1.3.7 to 1.3.10 | the 48; the list was taken from 1.3.7 | Volumio, piCorePlayer and moOde |
