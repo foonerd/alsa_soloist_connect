@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "shim.h"
 
+#include <endian.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -451,46 +452,105 @@ shim_frame_size(const pa_sample_spec *ss)
     return sample * ss->channels;
 }
 
-void
-shim_apply_volume(void *buf, size_t bytes, const pa_volume_t *vol,
-                  const pa_sample_spec *ss)
+/* An integer sample times g, which stays at the end of its format where it
+ * would go beyond it. */
+static int32_t
+scaled(int32_t sample, float g, int bits)
 {
-    size_t fs, frames, i, ch;
-    float g[PA_CHANNELS_MAX];
+    const double end = (double)(1U << (bits - 1)), x = (double)sample * g;
 
-    if (shim_external_volume() || !buf || !vol || !ss)
-        return;
-    fs = shim_frame_size(ss);
-    if (fs == 0 || ss->channels > PA_CHANNELS_MAX)
+    if (x >= end - 1)
+        return (int32_t)(end - 1);
+    if (x <= -end)
+        return (int32_t)-end;
+    return (int32_t)lrint(x);
+}
+
+static void
+scale_sample(void *buf, size_t at, pa_sample_format_t format, float g)
+{
+    uint16_t *half = buf;
+    uint32_t *word = buf;
+    union {
+        uint32_t bits;
+        float value;
+    } f;
+
+    switch (format) {
+    case PA_SAMPLE_S16LE:
+        half[at] = htole16((uint16_t)scaled((int16_t)le16toh(half[at]), g, 16));
+        break;
+    case PA_SAMPLE_S16BE:
+        half[at] = htobe16((uint16_t)scaled((int16_t)be16toh(half[at]), g, 16));
+        break;
+    case PA_SAMPLE_S24_32LE:
+        /* The sign is in the third byte; the fourth one says nothing. */
+        word[at] = htole32((uint32_t)scaled((int32_t)(le32toh(word[at]) << 8) >> 8, g, 24));
+        break;
+    case PA_SAMPLE_S32LE:
+        word[at] = htole32((uint32_t)scaled((int32_t)le32toh(word[at]), g, 32));
+        break;
+    case PA_SAMPLE_FLOAT32BE:
+        f.bits = be32toh(word[at]);
+        f.value *= g;
+        word[at] = htobe32(f.bits);
+        break;
+    default:
+        break;
+    }
+}
+
+/* Scales each channel by its own g, in every format a stream is carried in
+ * (client_format in stream.c). */
+static void
+scale(void *buf, size_t bytes, const pa_sample_spec *ss, const float *g)
+{
+    const size_t fs = shim_frame_size(ss), channels = ss->channels;
+    size_t frames, i, ch;
+
+    if (fs == 0)
         return;
     frames = bytes / fs;
-    for (ch = 0; ch < ss->channels; ch++)
-        g[ch] = (float)vol[ch] / (float)PA_VOLUME_NORM;
     if (ss->format == PA_SAMPLE_FLOAT32LE) {
         float *p = buf;
 
         for (i = 0; i < frames; i++)
-            for (ch = 0; ch < ss->channels; ch++)
-                p[i * ss->channels + ch] *= g[ch];
+            for (ch = 0; ch < channels; ch++)
+                p[i * channels + ch] *= g[ch];
+        return;
     }
+    for (i = 0; i < frames; i++)
+        for (ch = 0; ch < channels; ch++)
+            if (g[ch] != 1.f)
+                scale_sample(buf, i * channels + ch, ss->format, g[ch]);
+}
+
+void
+shim_apply_volume(void *buf, size_t bytes, const pa_volume_t *vol,
+                  const pa_sample_spec *ss)
+{
+    float g[PA_CHANNELS_MAX];
+    size_t ch;
+
+    if (shim_external_volume() || !buf || !vol || !ss || ss->channels > PA_CHANNELS_MAX)
+        return;
+    for (ch = 0; ch < ss->channels; ch++)
+        g[ch] = (float)vol[ch] / (float)PA_VOLUME_NORM;
+    scale(buf, bytes, ss, g);
 }
 
 void
 shim_apply_trim(void *buf, size_t bytes, const pa_sample_spec *ss)
 {
-    float g = shim_trim_gain();
-    size_t fs, n, i;
-    float *p;
+    const float trim = shim_trim_gain();
+    float g[PA_CHANNELS_MAX];
+    size_t ch;
 
-    if (g == 1.f || !buf || !ss || ss->format != PA_SAMPLE_FLOAT32LE)
+    if (trim == 1.f || !buf || !ss || ss->channels > PA_CHANNELS_MAX)
         return;
-    fs = shim_frame_size(ss);
-    if (fs == 0)
-        return;
-    n = (bytes / fs) * ss->channels;
-    p = buf;
-    for (i = 0; i < n; i++)
-        p[i] *= g;
+    for (ch = 0; ch < ss->channels; ch++)
+        g[ch] = trim;
+    scale(buf, bytes, ss, g);
 }
 
 SHIM_EXPORT

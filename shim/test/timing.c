@@ -3996,6 +3996,107 @@ channels_cases(pa_context *context)
     check("channels: the average of a volume for none", pa_cvolume_avg(&volume), PA_VOLUME_MUTED);
 }
 
+/*
+ * The volume and the trim are applied in each format a stream is made in.
+ * The left sample is scaled to a half and the right one to a quarter, and
+ * beyond full scale an integer stays at its end and does not turn over.
+ */
+static void
+volume_cases(void)
+{
+    static const struct {
+        const char *name;
+        pa_sample_format_t format;
+        size_t bytes;
+        unsigned char plain[2][4];  /* 0.5 and -0.5 of full scale */
+        unsigned char scaled[2][4]; /* the left one halved, the right one quartered */
+        unsigned char loud[2][4];   /* both eight times louder */
+        unsigned char trimmed[2][4]; /* both at +12 dB, where it is the format's end */
+    } forms[] = {
+        {"S16LE", PA_SAMPLE_S16LE, 2, {{0x00, 0x40}, {0x00, 0xc0}},
+         {{0x00, 0x20}, {0x00, 0xf0}}, {{0xff, 0x7f}, {0x00, 0x80}}, {{0xff, 0x7f}, {0x00, 0x80}}},
+        {"S16BE", PA_SAMPLE_S16BE, 2, {{0x40, 0x00}, {0xc0, 0x00}},
+         {{0x20, 0x00}, {0xf0, 0x00}}, {{0x7f, 0xff}, {0x80, 0x00}}, {{0x7f, 0xff}, {0x80, 0x00}}},
+        {"S24_32LE", PA_SAMPLE_S24_32LE, 4, {{0x00, 0x00, 0x40, 0x00}, {0x00, 0x00, 0xc0, 0xff}},
+         {{0x00, 0x00, 0x20, 0x00}, {0x00, 0x00, 0xf0, 0xff}},
+         {{0xff, 0xff, 0x7f, 0x00}, {0x00, 0x00, 0x80, 0xff}},
+         {{0xff, 0xff, 0x7f, 0x00}, {0x00, 0x00, 0x80, 0xff}}},
+        /* The top byte of a 24-bit sample says nothing: here it is not the sign. */
+        {"S24_32LE, its top byte empty", PA_SAMPLE_S24_32LE, 4, {{0x00, 0x00, 0x40, 0x00}, {0x00, 0x00, 0xc0, 0x00}},
+         {{0x00, 0x00, 0x20, 0x00}, {0x00, 0x00, 0xf0, 0xff}},
+         {{0xff, 0xff, 0x7f, 0x00}, {0x00, 0x00, 0x80, 0xff}},
+         {{0xff, 0xff, 0x7f, 0x00}, {0x00, 0x00, 0x80, 0xff}}},
+        {"S32LE", PA_SAMPLE_S32LE, 4, {{0x00, 0x00, 0x00, 0x40}, {0x00, 0x00, 0x00, 0xc0}},
+         {{0x00, 0x00, 0x00, 0x20}, {0x00, 0x00, 0x00, 0xf0}},
+         {{0xff, 0xff, 0xff, 0x7f}, {0x00, 0x00, 0x00, 0x80}},
+         {{0xff, 0xff, 0xff, 0x7f}, {0x00, 0x00, 0x00, 0x80}}},
+        {"FLOAT32LE", PA_SAMPLE_FLOAT32LE, 4, {{0x00, 0x00, 0x00, 0x3f}, {0x00, 0x00, 0x00, 0xbf}},
+         {{0x00, 0x00, 0x80, 0x3e}, {0x00, 0x00, 0x00, 0xbe}},
+         {{0x00, 0x00, 0x80, 0x40}, {0x00, 0x00, 0x80, 0xc0}}, {{0}}},
+        {"FLOAT32BE", PA_SAMPLE_FLOAT32BE, 4, {{0x3f, 0x00, 0x00, 0x00}, {0xbf, 0x00, 0x00, 0x00}},
+         {{0x3e, 0x80, 0x00, 0x00}, {0xbe, 0x00, 0x00, 0x00}},
+         {{0x40, 0x80, 0x00, 0x00}, {0xc0, 0x80, 0x00, 0x00}}, {{0}}}};
+    static const pa_volume_t down[PA_CHANNELS_MAX] = {PA_VOLUME_NORM / 2, PA_VOLUME_NORM / 4},
+                             up[PA_CHANNELS_MAX] = {PA_VOLUME_NORM * 8, PA_VOLUME_NORM * 8},
+                             mute[PA_CHANNELS_MAX] = {0},
+                             full[PA_CHANNELS_MAX] = {PA_VOLUME_NORM, PA_VOLUME_NORM};
+    size_t k, side, frame;
+
+    for (k = 0; k < sizeof(forms) / sizeof(forms[0]); k++)
+    {
+        const pa_sample_spec spec = {forms[k].format, 44100, 2};
+        const size_t bytes = forms[k].bytes;
+        _Alignas(4) unsigned char buf[3 * 8];
+        const unsigned char silent[3 * 8] = {0};
+        char name[120];
+        struct { const char *what; const pa_volume_t *volume; const char *trim; const unsigned char (*after)[4]; } turns[] = {
+            {"a half and a quarter", down, NULL, forms[k].scaled},
+            {"eight times", up, NULL, forms[k].loud},
+            {"trimmed up", NULL, "12", forms[k].trimmed}};
+        size_t turn;
+
+        for (turn = 0; turn < sizeof(turns) / sizeof(turns[0]); turn++)
+        {
+            int wrong = 0;
+
+            if (turns[turn].trim && forms[k].trimmed[0][0] == 0 && forms[k].trimmed[0][1] == 0)
+                continue; /* a float has no end */
+            for (frame = 0; frame < 3; frame++)
+                for (side = 0; side < 2; side++)
+                    memcpy(buf + (frame * 2 + side) * bytes, forms[k].plain[side], bytes);
+            if (turns[turn].trim)
+            {
+                setenv("APULSE_OUTPUT_TRIM_DB", turns[turn].trim, 1);
+                shim_apply_trim(buf, 3 * 2 * bytes, &spec);
+                unsetenv("APULSE_OUTPUT_TRIM_DB");
+            }
+            else
+                shim_apply_volume(buf, 3 * 2 * bytes, turns[turn].volume, &spec);
+            for (frame = 0; frame < 3; frame++)
+                for (side = 0; side < 2; side++)
+                    wrong += memcmp(buf + (frame * 2 + side) * bytes, turns[turn].after[side], bytes) != 0;
+            snprintf(name, sizeof(name), "volume: %s, %s: samples that are wrong", forms[k].name, turns[turn].what);
+            check(name, wrong, 0);
+        }
+        /* Every value as it is at full volume, and silence at none. */
+        for (frame = 0; frame < 3; frame++)
+            for (side = 0; side < 2; side++)
+                memcpy(buf + (frame * 2 + side) * bytes, forms[k].plain[side], bytes);
+        shim_apply_volume(buf, 3 * 2 * bytes, full, &spec);
+        for (frame = 0, side = 0; frame < 3; frame++)
+            side += memcmp(buf + frame * 2 * bytes, forms[k].plain[0], bytes) != 0 ||
+                    memcmp(buf + (frame * 2 + 1) * bytes, forms[k].plain[1], bytes) != 0;
+        snprintf(name, sizeof(name), "volume: %s, full: frames that are changed", forms[k].name);
+        check(name, side, 0);
+        shim_apply_volume(buf, 3 * 2 * bytes, mute, &spec);
+        /* A float may be silent and have a sign. */
+        for (frame = 0; frame < 3 * 2 * bytes; frame++)
+            buf[frame] &= forms[k].format == PA_SAMPLE_FLOAT32LE || forms[k].format == PA_SAMPLE_FLOAT32BE ? 0x7f : 0xff;
+        snprintf(name, sizeof(name), "volume: %s, none: it is silent", forms[k].name);
+        check(name, memcmp(buf, silent, 3 * 2 * bytes), 0);
+    }
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -4051,6 +4152,8 @@ int main(int argc, char **argv)
         formats_cases(context);
     else if (argc == 2 && strcmp(argv[1], "channels") == 0)
         channels_cases(context);
+    else if (argc == 2 && strcmp(argv[1], "volume") == 0)
+        volume_cases();
     else
         return 2;
     pa_context_unref(context);
