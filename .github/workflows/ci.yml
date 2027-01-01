@@ -52,6 +52,7 @@ jobs:
           chmod 0700 LICENSE && sudo chmod 0664 out/${{ matrix.arch }}/libpulse.so.0
           scripts/shim-release.sh archive ${{ matrix.arch }}
           [ "$first" = "$(sha256sum dist/*.tar.gz)" ]
+          chmod 0644 LICENSE
       - name: Nothing was written outside out/ and dist/
         run: |
           stray=$(git status --porcelain --ignored | grep -v -x -e '!! out/' -e '!! dist/' || true)
