@@ -17,8 +17,9 @@
 #          dist/libpulse-<arch>.so.0, the same bytes as the archive's
 #          libpulse.so.0. The build must be of HEAD with a clean shim/, so
 #          SOURCE_REVISION names the commit the archive came from. The
-#          archive is reproducible: entries sorted, owner 0:0, mtime the
-#          commit time, gzip without a name or timestamp.
+#          archive is reproducible: entries sorted, owner 0:0, the same modes
+#          whatever the umask of the checkout, mtime the commit time, gzip
+#          without a name or timestamp.
 #
 # A consumer takes a release by digest and does not build or patch the
 # library; the tools for that live with the consumer.
@@ -60,7 +61,7 @@ archive() {
   mkdir -p dist
   tarball=dist/soloist-shim-$v-$arch.tar.gz
   tar --sort=name --owner=0 --group=0 --numeric-owner \
-      --mtime="@$(git log -1 --format=%ct)" -cf - \
+      --mode=a+rX,u+w,go-w --mtime="@$(git log -1 --format=%ct)" -cf - \
       -C "$out" "${PAYLOAD[@]}" -C "$ROOT" LICENSE | gzip -n -9 > "$tarball"
   echo "shim-release: $tarball: $(stat -c %s "$tarball") bytes, sha256 $(sha256sum "$tarball" | cut -d' ' -f1), from $rev"
   bare=dist/libpulse-$arch.so.0

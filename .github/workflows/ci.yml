@@ -33,6 +33,12 @@ jobs:
           docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
             bash /src/scripts/check-shim.sh -DCMAKE_C_FLAGS=-fsanitize=address
       - run: scripts/shim-release.sh archive amd64
+      - name: The archive is the same whatever the modes of the checkout
+        run: |
+          first=$(sha256sum dist/*.tar.gz)
+          chmod 0600 LICENSE && sudo chmod 0700 out/amd64/libpulse.so.0
+          scripts/shim-release.sh archive amd64
+          [ "$first" = "$(sha256sum dist/*.tar.gz)" ]
       - name: Nothing was written outside out/ and dist/
         run: |
           stray=$(git status --porcelain --ignored | grep -v -x -e '!! out/' -e '!! dist/' || true)
