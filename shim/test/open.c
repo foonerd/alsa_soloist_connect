@@ -2334,9 +2334,9 @@ slow_open(const char *module)
         for (waited = 0; slow_lived('x') == 0 && waited < 1000; waited += 20)
             slow_sleep(20);
         check("no timer: the device is not left open", slow_lived('x'), 1);
+        pa_threaded_mainloop_lock(mainloop);
         check("no timer: it was refused", timer_refused, 0);
         timer_refused = 0;
-        pa_threaded_mainloop_lock(mainloop);
         slow_write(stream, "no timer: write");
         pa_operation_unref(pa_stream_cork(stream, 0, NULL, NULL));
         pa_threaded_mainloop_unlock(mainloop);
