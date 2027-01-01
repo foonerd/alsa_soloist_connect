@@ -2141,6 +2141,7 @@ slow_open(const char *module)
     pthread_t holder;
     int64_t took;
     int state = -1, waited;
+    unsigned nth;
 
     if (!mkdtemp(dir))
         return 2;
@@ -2314,6 +2315,35 @@ slow_open(const char *module)
     check("held: the device took what was written",
           taken_by_the_device(mainloop, stream, &state), 0);
     slow_end(mainloop, stream);
+
+    /* There is no memory for the timer that looks after the open, or for the
+     * next one of the row: nobody would take the device when it comes, and
+     * nobody would give it back when the card is asked for. It goes as it
+     * comes, and the word to play opens it again. */
+    for (nth = 1; nth <= 2; nth++)
+    {
+        slow_begin();
+        setenv("APULSE_YIELD_PATH", slow_yield, 1);
+        holder = slow_hold_open(SLOW_OPEN_MS);
+        pa_threaded_mainloop_lock(mainloop);
+        timer_refused = nth;
+        stream = slow_stream(context, "no timer: connect", &took);
+        check("no timer: no device yet", stream->pcm != NULL, 0);
+        pa_threaded_mainloop_unlock(mainloop);
+        pthread_join(holder, NULL);
+        for (waited = 0; slow_lived('x') == 0 && waited < 1000; waited += 20)
+            slow_sleep(20);
+        check("no timer: the device is not left open", slow_lived('x'), 1);
+        check("no timer: it was refused", timer_refused, 0);
+        timer_refused = 0;
+        pa_threaded_mainloop_lock(mainloop);
+        slow_write(stream, "no timer: write");
+        pa_operation_unref(pa_stream_cork(stream, 0, NULL, NULL));
+        pa_threaded_mainloop_unlock(mainloop);
+        check("no timer: told to play, the device took it",
+              taken_by_the_device(mainloop, stream, &state), 0);
+        slow_end(mainloop, stream);
+    }
 
     /* With no thread to be had the open is made where it is asked for. */
     slow_begin();

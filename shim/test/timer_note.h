@@ -23,6 +23,8 @@ static struct
     unsigned ms;
 } noted[NOTED_TIMERS];
 static unsigned noted_count;
+/* There is no memory for the timer that is asked for as the n-th from now. */
+static unsigned timer_refused;
 
 pa_time_event *__real_shim_after_ms(pa_mainloop_api *api, unsigned ms,
                                     pa_time_event_cb_t cb, void *userdata);
@@ -31,8 +33,11 @@ pa_time_event *
 __wrap_shim_after_ms(pa_mainloop_api *api, unsigned ms, pa_time_event_cb_t cb,
                      void *userdata)
 {
-    pa_time_event *event = __real_shim_after_ms(api, ms, cb, userdata);
+    pa_time_event *event;
 
+    if (timer_refused && --timer_refused == 0)
+        return NULL;
+    event = __real_shim_after_ms(api, ms, cb, userdata);
     pthread_mutex_lock(&noted_lock);
     noted[noted_count % NOTED_TIMERS].event = event;
     noted[noted_count % NOTED_TIMERS].ms = ms;

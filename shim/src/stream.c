@@ -1615,6 +1615,22 @@ fail:
 #define OPEN_WAIT_MS 500
 #define OPENING_LOOK_MS 20
 
+static void opening_look(pa_mainloop_api *a, pa_time_event *e,
+                         const struct timeval *tv, void *userdata);
+
+/* No memory for the timer: nobody would take the device when it comes, or
+ * give it up when the card is asked back. It goes as it comes then, and the
+ * stream's next try opens it again. */
+static void
+stream_look_later(pa_stream *s)
+{
+    s->opening_ev = shim_after_ms(s->c->api, OPENING_LOOK_MS, opening_look, s);
+    if (s->opening_ev)
+        return;
+    shim_log("pcm open %s given up, no memory to wait for it\n", s->opening->dev);
+    stream_leave_opening(s);
+}
+
 /*
  * An open that took long is looked after until it ends. The stream is then
  * given the device as by the try that began it: one that is to play plays,
@@ -1640,7 +1656,7 @@ opening_look(pa_mainloop_api *a, pa_time_event *e, const struct timeval *tv,
         return;
     }
     if (!opening_ended(s->opening, 0)) {
-        s->opening_ev = shim_after_ms(s->c->api, OPENING_LOOK_MS, opening_look, s);
+        stream_look_later(s);
         return;
     }
     if (stream_take_opening(s) < 0)
@@ -1674,7 +1690,7 @@ stream_open_pcm(pa_stream *s)
         return stream_take_opening(s);
     shim_log("pcm open %s takes long, the client is not kept waiting for it\n",
              s->opening->dev);
-    s->opening_ev = shim_after_ms(s->c->api, OPENING_LOOK_MS, opening_look, s);
+    stream_look_later(s);
     return -1;
 }
 

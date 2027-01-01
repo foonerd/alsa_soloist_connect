@@ -43,6 +43,7 @@ All notable changes to the Soloist ALSA shim, `libpulse.so.0` for Spotify Solois
 - **A stream may be let go of in any call the library makes.** A client that was done with its stream when it was told that it had started, had run dry or was connected, and released it there, left the library working on memory that was no longer there. The library holds the stream, and the context, until its own work on it is done. Soloist has not been seen to do this. New test `timing-let-go-in-call`.
 - **Volume and trim are one step.** A stream of whole numbers that the client turned up above full and `APULSE_OUTPUT_TRIM_DB` turned down was cut off in between, though what came out in the end had room. Soloist sends floats, which are not cut off.
 - **The key is hidden also after a name that looks like its option.** With a player named `-k`, `-n -k --api-key KEY` had the library overwrite the option's name and leave the key readable.
+- **A slow card is not left open and forgotten.** An open that takes longer than half a second is looked after by a timer. Without memory for that timer nobody took the card when it came, and a paused stream kept it when another program asked for it. The card is closed as it comes then, and opened again at the next try.
 
 ## [0.2.16] - 2027-01-01
 

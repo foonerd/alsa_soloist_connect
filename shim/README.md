@@ -447,6 +447,7 @@ Every line the library can print:
 | `pcm close: no thread for it (ERR), closed in place` | the system refused the thread a device is closed on; the device was closed all the same, by the call that gave it up |
 | `pcm open DEV takes long, the client is not kept waiting for it` | the open has not come back after half a second and goes on by itself; Soloist's calls are answered meanwhile, and the stream is given the device when it comes: `pcm open`, or one of the lines below, then follows |
 | `pcm open DEV given up, the card is asked back` | the hand-over file appeared before such an open had come back; the device is closed as it comes, and opened again when the file is gone and Soloist plays |
+| `pcm open DEV given up, no memory to wait for it` | the system had no memory for the timer that looks after such an open; the device is closed as it comes, and opened again at the next try |
 | `pcm open DEV failed: Device or resource busy holder=NAME` | still busy after seven retries; retrying every 800 ms |
 | `pcm open DEV failed: ERR (ALSA: TEXT)` | ALSA did not open the device string; `ERR` is its error and `TEXT` the first thing ALSA said about it, when it said anything; written once for as long as the error is the same; the library keeps retrying |
 | `stream refused: it cannot be carried (rate=R channels=C client_fmt=F)` | the program asked for a stream in a sample format, or with a rate or a channel count, that the library does not carry; it gets no stream. Soloist's own is never refused |
