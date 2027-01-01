@@ -39,6 +39,7 @@ All notable changes to the Soloist ALSA shim, `libpulse.so.0` for Spotify Solois
 - **The library's threads have names.** In a list of a program's threads they were called like the program. They are `shim-loop`, `shim-open`, `shim-close` and `shim-key` now. A field that was written and never read is gone.
 - **An error is called what it is.** `pa_strerror` answered "error" to every number, 0 included, so a log that Soloist writes after a refused call did not say why it was refused. Each of the 27 numbers has its own text now.
 - **A card that says it holds more than it does no longer keeps Soloist waiting.** When the music has run out the library waits until the card has played what it holds, and tells Soloist then. It believed any figure: a card that said ten seconds was waited for ten seconds, though it had stopped long before, and Soloist heard of the end that much later. The card is looked at after twice the buffer at the latest now, and its figure is believed there only if it has gone down with the time.
+- **Soloist is told once that the music has run out.** A card that died after Soloist had been told so told it a second time.
 
 ## [0.2.16] - 2027-01-01
 

@@ -1095,6 +1095,9 @@ dryspell_cases(pa_context *context)
     check("dead avail reports underflow", underflows, before + 6);
     check("dead avail takes the latch", stream->underflow_sent, 1);
     check("dead avail cancels the armed check", stream->underflow_ev != NULL, 0);
+    /* The client knows of this dry spell already. */
+    check("dead once more in the same spell fails the recovery", stream_prepare(stream), -1);
+    check("dead once more in the same spell is not told again", underflows, before + 6);
     pcm_avail = 1024;
     stream->drop_unsafe = 0;
     stream->underflow_sent = 0;

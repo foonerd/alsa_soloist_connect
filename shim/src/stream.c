@@ -413,6 +413,7 @@ stream_prepare(pa_stream *s)
 {
     snd_pcm_sframes_t avail;
     int ran_empty;
+    int told;
 
     if (!s->pcm)
         return -1;
@@ -438,12 +439,14 @@ stream_prepare(pa_stream *s)
     if (avail < 0) {
         /* prepare on the switcher leaves volumioOutput dead (Motivo).
          * This is the one underflow of the spell: the latch is taken so a
-         * dry-ring check already armed does not report a second. */
+         * dry-ring check already armed does not report a second, and a
+         * spell that the client knows of is not told again. */
         s->drop_unsafe = 1;
         shim_stream_set_output(s, 0);
         stream_cancel_underflow(s);
+        told = s->underflow_sent;
         s->underflow_sent = 1;
-        if (s->underflow_cb)
+        if (!told && s->underflow_cb)
             s->underflow_cb(s, s->underflow_cb_userdata);
         return -1;
     }
