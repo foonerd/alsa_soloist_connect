@@ -30,6 +30,10 @@
  *          is polled for, as the descriptor of a device does whose far end
  *          has gone. The device itself goes on as before, and its prepare
  *          succeeds
+ * hang_up_refused
+ *          1: once its descriptor is hung up the device does not say what it
+ *          reports, and answers that question with an error, as the plug-in
+ *          of a sound service does whose service has gone
  * prepares_counted_in
  *          a path; one byte is added to the file of that name each time
  *          the device is prepared
@@ -77,6 +81,7 @@ struct fixed {
     int far_end;
     int second;
     int quiet;
+    int hang_up_refused;
 };
 
 /* What the device asks its two descriptors to be polled for. */
@@ -210,6 +215,8 @@ fixed_poll_revents(snd_pcm_ioplug_t *io, struct pollfd *pfd, unsigned int nfds,
 
     if (nfds != 1)
         return -EINVAL;
+    if (f->hang_up_refused && (pfd[0].revents & (POLLERR | POLLHUP | POLLNVAL)))
+        return -EIO;
     *revents = pfd[0].revents;
     if (f->quiet)
         *revents = (pfd[0].revents & POLLIN) ? POLLOUT : 0;
@@ -336,7 +343,7 @@ fixed_constrain(struct fixed *f, unsigned int rate, unsigned int period,
 SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
 {
     snd_config_iterator_t i, next;
-    long rate = 48000, period = 1024, periods = 8, quiet = 0, descriptors = 1;
+    long rate = 48000, period = 1024, periods = 8, quiet = 0, descriptors = 1, hang_up_refused = 0;
     const char *close_waits_for = NULL, *busy_while = NULL;
     const char *hangs_up_when = NULL, *prepares_counted_in = NULL;
     const char *refusals_counted_in = NULL;
@@ -367,6 +374,8 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
         if (!strcmp(id, "busy_while") && snd_config_get_string(n, &busy_while) == 0)
             continue;
         if (!strcmp(id, "hangs_up_when") && snd_config_get_string(n, &hangs_up_when) == 0)
+            continue;
+        if (!strcmp(id, "hang_up_refused") && snd_config_get_integer(n, &hang_up_refused) == 0)
             continue;
         if (!strcmp(id, "prepares_counted_in") && snd_config_get_string(n, &prepares_counted_in) == 0)
             continue;
@@ -413,6 +422,7 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
     f->io.callback = descriptors == 2 ? &fixed_two_callback : &fixed_callback;
     f->io.private_data = f;
     f->quiet = quiet != 0;
+    f->hang_up_refused = hang_up_refused != 0;
     /* Always ready to be written to, unless it is quiet until started. */
     if (f->quiet)
         f->io.poll_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);

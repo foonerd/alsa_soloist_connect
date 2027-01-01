@@ -1548,10 +1548,12 @@ bytes_in(const char *path)
  * error at every look, whatever is polled for. The loop must not turn on
  * it with a prepare at every turn, and the stream has a device that works
  * once there is one again. Twice: with nothing to play, and with audio in
- * the library. Called with the loop running.
+ * the library. Called with the loop running. With refused the device does
+ * not say what its descriptor reports, and answers that question with an
+ * error: that is no less an error of the device.
  */
 static void
-descriptor_hung_up(pa_threaded_mainloop *mainloop, pa_context *context)
+descriptor_hung_up(pa_threaded_mainloop *mainloop, pa_context *context, int refused)
 {
     static const int16_t samples[2 * 8192];
     const struct timespec settle = {0, 100 * 1000 * 1000};
@@ -1567,6 +1569,7 @@ descriptor_hung_up(pa_threaded_mainloop *mainloop, pa_context *context)
     size_t left;
     long before, prepares;
     int fd, playing, state = -1, healthy, waited, deaths;
+    unsigned failed = failures;
 
     fd = mkstemp(hang);
     check("hung up: the name of the file is made", fd >= 0, 1);
@@ -1580,10 +1583,11 @@ descriptor_hung_up(pa_threaded_mainloop *mainloop, pa_context *context)
         return;
     close(fd);
     snprintf(text, sizeof(text),
-             "pcm.hung48 { type shim_fixed  rate 48000  period 1024  periods 8"
-             "  hangs_up_when \"%s\"  prepares_counted_in \"%s\" }\n", hang, count);
+             "pcm.hung48%s { type shim_fixed  rate 48000  period 1024  periods 8"
+             "  hangs_up_when \"%s\"  prepares_counted_in \"%s\"  hang_up_refused %d }\n",
+             refused ? "refused" : "", hang, count, refused);
     check("hung up: the device is added", add_config(text), 0);
-    setenv("APULSE_PLAYBACK_DEVICE", "plug:hung48", 1);
+    setenv("APULSE_PLAYBACK_DEVICE", refused ? "plug:hung48refused" : "plug:hung48", 1);
 
     for (playing = 0; playing < 2; playing++)
     {
@@ -1660,6 +1664,9 @@ descriptor_hung_up(pa_threaded_mainloop *mainloop, pa_context *context)
         pa_threaded_mainloop_unlock(mainloop);
         closes_done();
     }
+    if (failures != failed)
+        fprintf(stderr, "hung up: these were on a device that %s\n",
+                refused ? "answers with an error" : "says so");
     unlink(count);
     setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
 }
@@ -1867,7 +1874,8 @@ idle_hand_over(pa_threaded_mainloop *mainloop, pa_context *context)
 
     paused_on_a_stopped_device(mainloop, context, path);
     first_write(mainloop, context, path);
-    descriptor_hung_up(mainloop, context);
+    descriptor_hung_up(mainloop, context, 0);
+    descriptor_hung_up(mainloop, context, 1);
     two_descriptors(mainloop, context);
 
     pa_threaded_mainloop_stop(mainloop);

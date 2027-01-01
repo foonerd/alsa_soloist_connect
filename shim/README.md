@@ -453,6 +453,7 @@ Every line the library can print:
 | `write N -> M queued=Q paused=P pcm=C` | one of the first eight writes; `M < N` is a short write, normal when the ring is nearly full |
 | `ring dry, pcm STATE delay=D wait=Wms` | Soloist stopped supplying audio; the card still holds `D` frames (`-1`: it would not say); the library looks again in `W` ms |
 | `underflow after N ms, pcm STATE delay=D` | the dry spell was real; Soloist has been told, once, `N` ms after the ring ran dry |
+| `poll descriptors ERROR` | the device was asked what its descriptors report and answered with an error, as the plug-in of a sound service does whose service has gone; it is treated as a poll error |
 | `poll error, pcm XRUN` | the card ran empty and its descriptor reported it; recovered with one prepare, position held. The line that follows says why it ran empty |
 | `pcm ran empty: the stream was paused and flushed, the device was given nothing more` | by design, and nothing is lost. After a pause with a flush (playback moved to another player, a seek, a track change) the library gives the card nothing more; the card plays out what it holds and stops. Written when the card is found empty, which may be only when the stream is told to play again. A stream that is told to play while the card still plays is fed again in time, and a card that runs empty after that is an underrun |
 | `pcm ran empty: the client had written nothing more for it` | Soloist gave nothing more to play, and the card played out the last of what the library held: the end of a playlist, a stall on Soloist's side, a flush of a stream that plays. Also written when Soloist writes again only after the card has run empty, though the card is found empty later |
@@ -907,7 +908,8 @@ not say it is ready before it has started: after the open, by the
 client's call and by the stream's timer, after a recovery with no
 further call of the client, and after a hand-over; and a device whose
 descriptor hangs up while its prepare succeeds, before it has started
-and while it runs: the loop does not turn on it, the device is not
+and while it runs, and which says so or answers the question with an
+error: the loop does not turn on it, the device is not
 prepared at every turn, the devices that are opened in that time and die
 at once are opened less and less often, and the stream has a device that
 plays once the far end is back; and a device with two descriptors that

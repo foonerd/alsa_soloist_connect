@@ -315,7 +315,7 @@ mainloop_iterate(pa_mainloop *m, int block)
 {
     struct pollfd *fds;
     pa_io_event **isnap = NULL;
-    int nfds, i, k, timeout, n, nio;
+    int nfds, i, k, timeout, n, nio, err;
     struct timeval now;
 
     collect_dead_times(m);
@@ -433,14 +433,23 @@ mainloop_iterate(pa_mainloop *m, int block)
          * order, each with what the device asked it to be polled for and
          * with what the poll found. Asked with one of several, a device
          * refuses or takes the one for another.
+         *
+         * A device that answers with an error says nothing of its
+         * descriptors, and they stay ready: it is an error of the device,
+         * as one that is reported through a descriptor.
          */
         if (e->pcm) {
             if (!e->nasks)
                 continue;
             for (k = 0; k < e->nasks; k++)
                 e->asks[k].revents = e->pollfd[k].revents;
-            snd_pcm_poll_descriptors_revents(e->pcm, e->asks,
-                                             (unsigned int)e->nasks, &revents);
+            err = snd_pcm_poll_descriptors_revents(e->pcm, e->asks,
+                                                   (unsigned int)e->nasks,
+                                                   &revents);
+            if (err < 0) {
+                shim_log("poll descriptors %s\n", snd_strerror(err));
+                revents = POLLERR;
+            }
         } else {
             revents = e->pollfd->revents;
         }

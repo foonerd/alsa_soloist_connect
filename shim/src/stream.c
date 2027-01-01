@@ -273,7 +273,8 @@ shim_stream_set_output(pa_stream *s, int enable)
  * Whether a descriptor of the device reports an error now. Each is polled
  * for nothing, where only an error is reported, and the device says what
  * that means as the loop asks it: of all its descriptors at once, in its
- * order, each with what the device asked it to be polled for.
+ * order, each with what the device asked it to be polled for. A device that
+ * answers that question with an error is in error.
  */
 static int
 stream_descriptor_error(pa_stream *s)
@@ -297,7 +298,7 @@ stream_descriptor_error(pa_stream *s)
                 asks[k].revents = looks[k].revents;
             if (snd_pcm_poll_descriptors_revents(s->pcm, asks,
                                                  (unsigned int)nfds,
-                                                 &revents) == 0 &&
+                                                 &revents) < 0 ||
                 (revents & ~(POLLOUT | POLLIN)))
                 bad = 1;
         }
