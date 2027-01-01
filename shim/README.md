@@ -764,7 +764,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Forty-one tests. Twenty-seven use controlled ALSA responses without opening
+Forty-two tests. Twenty-eight use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -795,6 +795,8 @@ an audio device:
 - drain and recovery (a device that ran dry and is then paused has all
   it was given counted, as when it is recovered first; a recovery under
   a pause adds nothing);
+- the system's clock set back and ahead while the library and the program
+  wait;
 - the dry spell (one underflow per spell, on a stopped device, on a
   running device that reports nothing left, on a running device past the
   bound, re-arm on write and flush, nothing while corked or without a

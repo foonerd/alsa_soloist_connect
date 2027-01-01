@@ -45,7 +45,8 @@ struct pa_io_event {
 
 struct pa_time_event {
     pa_mainloop *m;
-    struct timeval when;
+    struct timeval when; /* the time it was given, for its callback */
+    int64_t due;         /* that time by the clock that is never set, in us */
     int armed; /* it has a time, and has not fired since it was given it */
     pa_time_event_cb_t cb;
     void *userdata;
@@ -191,7 +192,7 @@ struct pa_stream {
     int drop_unsafe;
     pa_time_event *underflow_ev;
     int underflow_sent;
-    struct timeval dry_since;
+    int64_t dry_since; /* by now_ms */
     unsigned dry_wait_ms;
     snd_pcm_sframes_t dry_last_delay;
 };

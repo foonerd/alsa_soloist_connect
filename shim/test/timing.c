@@ -1002,8 +1002,7 @@ dryspell_cases(pa_context *context)
     check("a second arm does not double the check", stream->underflow_ev != NULL, 1);
 
     /* The scheduled fire: still running, delay smaller than last time, so consuming: wait again. */
-    stream->dry_since.tv_usec -= 30000;
-    if (stream->dry_since.tv_usec < 0) { stream->dry_since.tv_usec += 1000000; stream->dry_since.tv_sec -= 1; }
+    stream->dry_since -= 30;
     pcm_delay = 240;
     fire_underflow_check(stream);
     check("running device consuming is not dry", underflows, before);
@@ -1012,8 +1011,7 @@ dryspell_cases(pa_context *context)
     check("the smaller delay is remembered", stream->dry_last_delay, 240);
 
     /* A delay that rose by a frame is a pointer estimate stepping back on a playing card: wait again. */
-    stream->dry_since.tv_usec -= 25000;
-    if (stream->dry_since.tv_usec < 0) { stream->dry_since.tv_usec += 1000000; stream->dry_since.tv_sec -= 1; }
+    stream->dry_since -= 25;
     pcm_delay = 241;
     fire_underflow_check(stream);
     check("running device with a risen delay is still playing", underflows, before);
@@ -1021,8 +1019,7 @@ dryspell_cases(pa_context *context)
     check("the check waits again after a rise", stream->underflow_ev != NULL, 1);
 
     /* The next scheduled fire: the delay is exactly where it was, so the figure is stuck: dry. */
-    stream->dry_since.tv_usec -= 25000;
-    if (stream->dry_since.tv_usec < 0) { stream->dry_since.tv_usec += 1000000; stream->dry_since.tv_sec -= 1; }
+    stream->dry_since -= 25;
     fire_underflow_check(stream);
     check("running device with an unmoved delay is dry", underflows, before + 1);
     check("underflow is marked sent", stream->underflow_sent, 1);
@@ -1072,8 +1069,7 @@ dryspell_cases(pa_context *context)
     stream->configured_sink_usec = 10000;
     pcm_delay = 480;
     stream_arm_underflow(stream);
-    stream->dry_since.tv_usec -= 50000;
-    if (stream->dry_since.tv_usec < 0) { stream->dry_since.tv_usec += 1000000; stream->dry_since.tv_sec -= 1; }
+    stream->dry_since -= 50;
     pcm_delay = 400;
     fire_underflow_check(stream);
     check("past the cap a consuming device is dry anyway", underflows, before + 5);
@@ -4214,6 +4210,107 @@ writes_cases(pa_context *context)
     pa_stream_unref(stream);
 }
 
+/*
+ * The system's clock is set while the library waits, as network time does on
+ * a board that has no clock of its own. What the library and the program wait
+ * for is a length of time, and it lasts as long as it did.
+ */
+#define AN_HOUR (3600 * 1000LL)
+static int64_t clock_set_ms;
+static unsigned clock_fired;
+
+int gettimeofday(struct timeval *restrict tv, void *restrict zone)
+{
+    struct timespec now;
+
+    (void)zone;
+    clock_gettime(CLOCK_REALTIME, &now);
+    tv->tv_sec = now.tv_sec + __atomic_load_n(&clock_set_ms, __ATOMIC_ACQUIRE) / 1000;
+    tv->tv_usec = now.tv_nsec / 1000;
+    return 0;
+}
+
+static void
+clock_timer(pa_mainloop_api *api, pa_time_event *event, const struct timeval *tv,
+            void *userdata)
+{
+    (void)tv;
+    (void)userdata;
+    api->time_free(event);
+    clock_fired++;
+}
+
+/* One timer, of the library's own or the program's, and the clock set by so
+ * much right after; whether it has fired after each of two times. */
+static void
+clock_set_under(pa_threaded_mainloop *mainloop, pa_context *context, const char *name,
+                int own, unsigned ms, int64_t by, unsigned look, unsigned fired, unsigned look_again)
+{
+    const struct timespec first = {look / 1000, (look % 1000) * 1000000L},
+                          second = {look_again / 1000, (look_again % 1000) * 1000000L};
+    struct timeval when;
+    char text[120];
+
+    pa_threaded_mainloop_lock(mainloop);
+    __atomic_store_n(&clock_set_ms, 0, __ATOMIC_RELEASE);
+    clock_fired = 0;
+    if (own)
+    {
+        shim_after_ms(context->api, ms, clock_timer, NULL);
+    }
+    else
+    {
+        gettimeofday(&when, NULL);
+        when.tv_usec += (long)ms * 1000;
+        when.tv_sec += when.tv_usec / 1000000;
+        when.tv_usec %= 1000000;
+        context->api->time_new(context->api, &when, clock_timer, NULL);
+    }
+    __atomic_store_n(&clock_set_ms, by, __ATOMIC_RELEASE);
+    pa_threaded_mainloop_unlock(mainloop);
+    nanosleep(&first, NULL);
+    pa_threaded_mainloop_lock(mainloop);
+    snprintf(text, sizeof(text), "clock set: %s, a first look", name);
+    check(text, clock_fired, fired);
+    pa_threaded_mainloop_unlock(mainloop);
+    nanosleep(&second, NULL);
+    pa_threaded_mainloop_lock(mainloop);
+    snprintf(text, sizeof(text), "clock set: %s, a second look", name);
+    check(text, clock_fired, 1);
+    __atomic_store_n(&clock_set_ms, 0, __ATOMIC_RELEASE);
+    pa_threaded_mainloop_unlock(mainloop);
+}
+
+static void
+clock_set_cases(pa_threaded_mainloop *mainloop, pa_context *context)
+{
+    const struct timespec past_the_cap = {0, 100 * 1000000L};
+    pa_stream *stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 48000, 2);
+    unsigned before = underflows;
+
+    /* A dry spell of a device that goes on reporting a delay ends by the
+     * time it has lasted. */
+    pa_stream_set_underflow_callback(stream, underflow, NULL);
+    stream->timing.write_index = 48000 * 8;
+    stream->configured_sink_usec = 10000;
+    pcm_delay = 480;
+    stream_arm_underflow(stream);
+    clock_set_ms = -AN_HOUR;
+    nanosleep(&past_the_cap, NULL);
+    pcm_delay = 400;
+    fire_underflow_check(stream);
+    check("clock set: a dry spell ends all the same", underflows, before + 1);
+    clock_set_ms = 0;
+    free_stream(stream);
+
+    check("clock set: the loop starts", pa_threaded_mainloop_start(mainloop), 0);
+    clock_set_under(mainloop, context, "back, the library's own timer", 1, 100, -AN_HOUR, 400, 1, 10);
+    clock_set_under(mainloop, context, "back, a timer of the program", 0, 100, -AN_HOUR, 400, 1, 10);
+    clock_set_under(mainloop, context, "ahead, the library's own timer", 1, 600, AN_HOUR, 100, 0, 900);
+    clock_set_under(mainloop, context, "ahead, a timer of the program", 0, 600, AN_HOUR, 100, 0, 900);
+    pa_threaded_mainloop_stop(mainloop);
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -4275,6 +4372,8 @@ int main(int argc, char **argv)
         full_ring_cases();
     else if (argc == 2 && strcmp(argv[1], "writes") == 0)
         writes_cases(context);
+    else if (argc == 2 && strcmp(argv[1], "clock-set") == 0)
+        clock_set_cases(mainloop, context);
     else
         return 2;
     pa_context_unref(context);

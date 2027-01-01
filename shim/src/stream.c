@@ -567,14 +567,21 @@ stream_dry_cap_ms(pa_stream *s)
     return (unsigned)(2 * (s->configured_sink_usec / 1000)) + SHIM_UNDERFLOW_MARGIN_MS;
 }
 
+/* Milliseconds by the clock that is never set. */
+static int64_t
+now_ms(void)
+{
+    struct timespec now;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+        return 0;
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
 static long
 stream_dry_elapsed_ms(pa_stream *s)
 {
-    struct timeval now;
-
-    gettimeofday(&now, NULL);
-    return (now.tv_sec - s->dry_since.tv_sec) * 1000L +
-           (now.tv_usec - s->dry_since.tv_usec) / 1000L;
+    return (long)(now_ms() - s->dry_since);
 }
 
 static void
@@ -626,7 +633,7 @@ stream_arm_underflow(pa_stream *s)
 
     if (s->underflow_sent || s->underflow_ev || s->paused || !s->pcm)
         return;
-    gettimeofday(&s->dry_since, NULL);
+    s->dry_since = now_ms();
     if (device_delay(s->pcm, &delay) == 0) {
         s->dry_last_delay = delay > 0 ? delay : 0;
         s->dry_wait_ms = stream_delay_ms(s, delay) + SHIM_UNDERFLOW_MARGIN_MS;
@@ -671,16 +678,6 @@ struct closing {
 
 static pthread_mutex_t closes_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct closing *closes;
-
-static int64_t
-now_ms(void)
-{
-    struct timespec now;
-
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
-        return 0;
-    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-}
 
 static void
 closing_enter(struct closing *c, int64_t since)

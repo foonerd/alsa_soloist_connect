@@ -9,14 +9,15 @@
 #include <time.h>
 #include <unistd.h>
 
-static void
-timeval_add_ms(struct timeval *tv, unsigned ms)
+/* Microseconds by the clock that is never set. */
+static int64_t
+now_us(void)
 {
-    tv->tv_usec += (suseconds_t)ms * 1000;
-    while (tv->tv_usec >= 1000000) {
-        tv->tv_sec++;
-        tv->tv_usec -= 1000000;
-    }
+    struct timespec now;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+        return 0;
+    return (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
 }
 
 void
@@ -156,13 +157,31 @@ api_io_set_destroy(pa_io_event *e, pa_io_event_destroy_cb_t cb)
     (void)cb;
 }
 
-/* A timer fires once for each time it is given; given none, it waits. */
+/*
+ * A timer fires once for each time it is given; given none, it waits. The
+ * time is one of the system's clock. That clock may be set while the timer
+ * waits, by network time above all, so the timer goes by how far ahead its
+ * time is now. Thirty years are as far as any.
+ */
+#define FARTHEST_S 1000000000LL
+
 static void
 time_set(pa_time_event *e, const struct timeval *tv)
 {
+    struct timeval now;
+    int64_t ahead;
+
     e->armed = tv != NULL;
-    if (tv)
-        e->when = *tv;
+    if (!tv)
+        return;
+    gettimeofday(&now, NULL);
+    ahead = (int64_t)tv->tv_sec - (int64_t)now.tv_sec;
+    if (ahead > FARTHEST_S)
+        ahead = FARTHEST_S;
+    if (ahead < -FARTHEST_S)
+        ahead = -FARTHEST_S;
+    e->when = *tv;
+    e->due = now_us() + ahead * 1000000 + ((int64_t)tv->tv_usec - (int64_t)now.tv_usec);
 }
 
 static pa_time_event *
@@ -343,7 +362,7 @@ mainloop_iterate(pa_mainloop *m, int block)
     struct pollfd *fds;
     pa_io_event **isnap = NULL;
     int nfds, i, k, timeout, n, nio, err;
-    struct timeval now;
+    int64_t now;
     int nte;
 
     collect_dead_times(m);
@@ -389,18 +408,17 @@ mainloop_iterate(pa_mainloop *m, int block)
      * the timer was due.
      */
     timeout = block ? 25 : 0;
-    gettimeofday(&now, NULL);
+    now = now_us();
     for (i = 0; i < m->nte; i++) {
         pa_time_event *e = m->te[i];
-        long long us;
+        int64_t us;
 
         if (e->dead || !e->armed)
             continue;
-        us = (long long)(e->when.tv_sec - now.tv_sec) * 1000000 +
-             (long long)(e->when.tv_usec - now.tv_usec);
+        us = e->due - now;
         if (us < 0)
             us = 0;
-        if (us < (long long)timeout * 1000)
+        if (us < (int64_t)timeout * 1000)
             timeout = (int)((us + 999) / 1000);
     }
 
@@ -432,15 +450,14 @@ mainloop_iterate(pa_mainloop *m, int block)
 
     /* A timer that is made meanwhile is looked at on the next turn, due or
      * not: between two turns another thread can have the lock. */
-    gettimeofday(&now, NULL);
+    now = now_us();
     nte = m->nte;
     for (i = 0; i < nte; i++) {
         pa_time_event *e = m->te[i];
 
         if (e->dead || !e->armed || !e->cb)
             continue;
-        if (e->when.tv_sec < now.tv_sec ||
-            (e->when.tv_sec == now.tv_sec && e->when.tv_usec <= now.tv_usec)) {
+        if (e->due <= now) {
             const struct timeval when = e->when;
 
             e->armed = 0;
@@ -846,11 +863,22 @@ pa_time_event *
 shim_after_ms(pa_mainloop_api *api, unsigned ms, pa_time_event_cb_t cb,
               void *userdata)
 {
-    struct timeval tv;
+    pa_time_event *e;
 
-    if (!api || !api->time_new)
+    if (!api)
         return NULL;
-    gettimeofday(&tv, NULL);
-    timeval_add_ms(&tv, ms);
-    return api->time_new(api, &tv, cb, userdata);
+    e = api_time_new(api, NULL, cb, userdata);
+    if (!e)
+        return NULL;
+    gettimeofday(&e->when, NULL);
+    e->when.tv_sec += ms / 1000;
+    e->when.tv_usec += (suseconds_t)(ms % 1000) * 1000;
+    if (e->when.tv_usec >= 1000000) {
+        e->when.tv_sec++;
+        e->when.tv_usec -= 1000000;
+    }
+    e->due = now_us() + (int64_t)ms * 1000;
+    e->armed = 1;
+    shim_wakeup(e->m);
+    return e;
 }
