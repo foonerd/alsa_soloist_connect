@@ -10,6 +10,9 @@
  *                             configuration has a hook that cannot run
  *   shim_open_test MODULE slow-open
  *                             opens that take long, with the loop running
+ *   shim_open_test MODULE recoveries
+ *                             a device that fails again after every
+ *                             recovery, with the loop running
  */
 #include <glob.h>
 
@@ -2366,6 +2369,208 @@ slow_open(const char *module)
     return failures ? 1 : 0;
 }
 
+/* What a device did while it failed, or while it did not. */
+struct watched {
+    long prepares;
+    int opens;
+    int lines;
+    double audio_ms;     /* what it took of the stream's audio */
+    double processor_ms; /* what the process used */
+};
+
+static char fail_write[256], fail_start[256], fail_prepares[256];
+
+static double
+taken_ms(pa_threaded_mainloop *mainloop, pa_stream *stream)
+{
+    double bytes;
+
+    pa_threaded_mainloop_lock(mainloop);
+    bytes = (double)stream->timing.write_index - (double)ring_readable(stream->rb);
+    pa_threaded_mainloop_unlock(mainloop);
+    return bytes / 192.0;
+}
+
+/* Watches the stream for so long, with the file of a fault there, if any. */
+static struct watched
+watch_for(pa_threaded_mainloop *mainloop, pa_stream *stream, const char *fault, long ms)
+{
+    struct watched w;
+    double processor;
+    const char *said, *line;
+
+    if (fault)
+        slow_file(fault);
+    w.prepares = bytes_in(fail_prepares);
+    w.opens = slow_lived('o');
+    w.audio_ms = taken_ms(mainloop, stream);
+    processor = clock_ms(CLOCK_PROCESS_CPUTIME_ID);
+    said_begin();
+    slow_sleep(ms);
+    said = said_end();
+    w.processor_ms = clock_ms(CLOCK_PROCESS_CPUTIME_ID) - processor;
+    w.audio_ms = taken_ms(mainloop, stream) - w.audio_ms;
+    w.prepares = bytes_in(fail_prepares) - w.prepares;
+    w.opens = slow_lived('o') - w.opens;
+    for (w.lines = 0, line = said; (line = strchr(line, '\n')); line++)
+        w.lines++;
+    if (fault)
+        check("recoveries: the fault ends", unlink(fault), 0);
+    return w;
+}
+
+static void
+watched_say(const char *name, const struct watched *w, unsigned failed)
+{
+    if (failures > failed)
+        fprintf(stderr, "%s: %ld prepares, %d opens, %d lines, %.0f ms of audio taken, %.0f ms of processor time\n",
+                name, w->prepares, w->opens, w->lines, w->audio_ms, w->processor_ms);
+}
+
+/* The client is late, twelve times in a row: each time it writes as much as
+ * the device holds, 85 ms of audio, and the next when they have long been
+ * played. The device runs empty each time, and it is kept. */
+static void
+client_is_late(pa_threaded_mainloop *mainloop, pa_stream *stream, const char *name)
+{
+    static const int16_t samples[2 * 4096];
+    char what[96];
+    long prepares;
+    int opens, k;
+
+    pa_threaded_mainloop_lock(mainloop);
+    pa_operation_unref(pa_stream_flush(stream, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    slow_sleep(300);
+    opens = slow_lived('o');
+    prepares = bytes_in(fail_prepares);
+    for (k = 0; k < 12; k++)
+    {
+        pa_threaded_mainloop_lock(mainloop);
+        check(name, pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+        pa_threaded_mainloop_unlock(mainloop);
+        slow_sleep(150);
+    }
+    snprintf(what, sizeof(what), "%s: the device ran empty again and again", name);
+    check(what, bytes_in(fail_prepares) - prepares >= 10, 1);
+    snprintf(what, sizeof(what), "%s: the device is kept", name);
+    check(what, slow_lived('o') - opens, 0);
+}
+
+/*
+ * A device that fails again right after every recovery: one that answers
+ * every write with an error, and one that takes what it is given and stops
+ * as soon as it starts. Each is prepared without an error. Neither may turn
+ * the loop, fill the log or use up the client's audio; each is closed and
+ * opened again, less and less often, and plays on once the fault is over. A
+ * device that runs empty again and again because the client is late is not
+ * such a device: it plays all it is given, and it is kept. Nor is one that is
+ * done with the audio in half the time it lasts.
+ */
+static int
+recoveries(const char *module)
+{
+    static const int16_t samples[2 * 48000];
+    char dir[] = "/tmp/shim-recoveries-XXXXXX", text[2400];
+    const pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
+    pa_threaded_mainloop *mainloop;
+    pa_context *context;
+    pa_stream *stream;
+    struct watched w;
+    unsigned failed;
+    int k;
+
+    if (!mkdtemp(dir))
+        return 2;
+    snprintf(fail_write, sizeof(fail_write), "%s/write", dir);
+    snprintf(fail_start, sizeof(fail_start), "%s/start", dir);
+    snprintf(fail_prepares, sizeof(fail_prepares), "%s/prepares", dir);
+    snprintf(slow_lives, sizeof(slow_lives), "%s/lives", dir);
+    slow_file(fail_prepares);
+    slow_file(slow_lives);
+    setenv("APULSE_DIAG", "1", 1);
+    unsetenv("APULSE_YIELD_PATH");
+    check("recoveries: the test device is added", add_device(module), 0);
+    snprintf(text, sizeof(text),
+             "pcm.fails48 { type shim_fixed  rate 48000  period 1024  periods 4  clocked 1"
+             "  write_fails_while \"%s\"  stops_at_start_while \"%s\""
+             "  prepares_counted_in \"%s\"  lives_noted_in \"%s\" }\n"
+             "pcm.ahead48 { type shim_fixed  rate 48000  period 1024  periods 4  clocked 2"
+             "  prepares_counted_in \"%s\"  lives_noted_in \"%s\" }\n",
+             fail_write, fail_start, fail_prepares, slow_lives, fail_prepares, slow_lives);
+    check("recoveries: the device is added", add_config(text), 0);
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:fails48", 1);
+    mainloop = pa_threaded_mainloop_new();
+    context = pa_context_new(pa_threaded_mainloop_get_api(mainloop), "recoveries");
+    check("recoveries: the loop runs", pa_threaded_mainloop_start(mainloop), 0);
+
+    /* Ten seconds of audio, all of it with the library. */
+    pa_threaded_mainloop_lock(mainloop);
+    stream = pa_stream_new(context, "recoveries", &spec, NULL);
+    check("recoveries: connect", pa_stream_connect_playback(stream, NULL, NULL, PA_STREAM_START_CORKED, NULL, NULL), 0);
+    for (k = 0; k < 10; k++)
+        check("recoveries: write", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    pa_operation_unref(pa_stream_cork(stream, 0, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    slow_sleep(200);
+    failed = failures;
+    w = watch_for(mainloop, stream, NULL, 500);
+    check("no fault: the device plays at its rate", w.audio_ms > 300 && w.audio_ms < 700, 1);
+    check("no fault: it is not prepared again", w.prepares, 0);
+    watched_say("no fault", &w, failed);
+
+    failed = failures;
+    w = watch_for(mainloop, stream, fail_write, 1000);
+    check("every write fails: the loop does not turn on it", w.processor_ms < 300, 1);
+    check("every write fails: a few prepares and no more", w.prepares <= 30, 1);
+    check("every write fails: it is closed and opened again", w.opens >= 2, 1);
+    check("every write fails: less and less often", w.opens <= 6, 1);
+    check("every write fails: the log is not filled", w.lines <= 60, 1);
+    check("every write fails: no audio is used up", w.audio_ms < 50, 1);
+    watched_say("every write fails", &w, failed);
+    slow_sleep(900);
+    failed = failures;
+    w = watch_for(mainloop, stream, NULL, 500);
+    check("every write failed: then it plays again", w.audio_ms > 300 && w.audio_ms < 700, 1);
+    watched_say("every write failed, then", &w, failed);
+
+    failed = failures;
+    w = watch_for(mainloop, stream, fail_start, 2000);
+    check("stops at every start: the loop does not turn on it", w.processor_ms < 300, 1);
+    check("stops at every start: a few prepares and no more", w.prepares <= 40, 1);
+    check("stops at every start: it is closed and opened again", w.opens >= 2, 1);
+    check("stops at every start: less and less often", w.opens <= 7, 1);
+    check("stops at every start: the log is not filled", w.lines <= 90, 1);
+    check("stops at every start: no more audio is used up than the time is long", w.audio_ms <= 2000, 1);
+    watched_say("stops at every start", &w, failed);
+    slow_sleep(900);
+    failed = failures;
+    w = watch_for(mainloop, stream, NULL, 500);
+    check("stopped at every start: then it plays again", w.audio_ms > 300 && w.audio_ms < 700, 1);
+    watched_say("stopped at every start, then", &w, failed);
+
+    client_is_late(mainloop, stream, "the client is late");
+    slow_end(mainloop, stream);
+
+    /* The same with a device that is ahead of the sound. */
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:ahead48", 1);
+    pa_threaded_mainloop_lock(mainloop);
+    stream = pa_stream_new(context, "ahead", &spec, NULL);
+    check("ahead: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    pa_threaded_mainloop_unlock(mainloop);
+    client_is_late(mainloop, stream, "ahead, the client is late");
+    slow_end(mainloop, stream);
+    pa_threaded_mainloop_stop(mainloop);
+    pa_context_unref(context);
+    pa_threaded_mainloop_free(mainloop);
+    snd_config_update_free_global();
+    unlink(slow_lives);
+    unlink(fail_prepares);
+    rmdir(dir);
+    printf("open recoveries: %u checks, %u failures\n", checks, failures);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -2376,6 +2581,8 @@ int main(int argc, char **argv)
         return failing_hook(argv[1]);
     if (argc == 3 && !strcmp(argv[2], "slow-open"))
         return slow_open(argv[1]);
+    if (argc == 3 && !strcmp(argv[2], "recoveries"))
+        return recoveries(argv[1]);
     if (argc != 2)
         return 2;
     /* The library writes its lines only with this set, and reads it once. */

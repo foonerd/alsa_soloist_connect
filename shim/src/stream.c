@@ -343,6 +343,61 @@ stream_say_ran_empty(pa_stream *s)
                  s->rb ? ring_readable(s->rb) : (size_t)0, (int)s->paused);
 }
 
+/* The clock that is never set, in microseconds and in milliseconds. */
+static int64_t
+now_us(void)
+{
+    struct timespec now;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+        return 0;
+    return (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
+}
+
+static int64_t
+now_ms(void)
+{
+    return now_us() / 1000;
+}
+
+/* The device took so many frames. */
+static void
+stream_given(pa_stream *s, snd_pcm_sframes_t frames)
+{
+    if (!s->given)
+        s->given_at = now_us();
+    s->given += frames;
+}
+
+/*
+ * A recovery is worth something when the device plays after it. One that
+ * answers the next write with an error again, or takes audio and stops as
+ * soon as it starts, is prepared without an error all the same, and would be
+ * prepared again at every turn of the loop, each time with audio that nobody
+ * hears. So a device that stops again, this many times in a row, before it
+ * can have played a third of what it was given is dead: it is closed and
+ * opened again with the growing waits of every device that dies at once.
+ *
+ * A device that runs empty because the audio came late has played all it was
+ * given, and that takes as long as the audio lasts. It is never counted,
+ * however often it happens. Nor is a plug-in that hands the audio on to
+ * another program and is at first ahead of the sound: those known to do so
+ * hand it on no faster than in half the time it lasts.
+ */
+#define RECOVERIES_IN_VAIN 3
+
+static int
+stream_recovers_in_vain(pa_stream *s)
+{
+    if (s->given && s->ss.rate &&
+        (now_us() - s->given_at) * 3 >= s->given * 1000000 / s->ss.rate)
+        s->in_vain = 0;
+    else
+        s->in_vain++;
+    s->given = 0;
+    return s->in_vain >= RECOVERIES_IN_VAIN;
+}
+
 static int
 stream_prepare(pa_stream *s)
 {
@@ -357,6 +412,12 @@ stream_prepare(pa_stream *s)
     if (ran_empty && s->clock_running && !s->paused)
         stream_played_bytes(s);
     stream_clock_freeze(s);
+    if (stream_recovers_in_vain(s)) {
+        shim_log("pcm stopped %u times in a row without playing what it was given\n",
+                 s->in_vain);
+        shim_stream_set_output(s, 0);
+        return -1;
+    }
     if (device_prepare(s->pcm) < 0) {
         shim_log("pcm prepare failed\n");
         shim_stream_set_output(s, 0);
@@ -473,8 +534,10 @@ io_cb(pa_mainloop_api *a, pa_io_event *e, int fd, pa_io_event_flags_t events,
         }
         memset(s->io_buf, 0, (size_t)avail * s->alsa_fs);
         wr = device_writei(s->pcm, s->io_buf, (snd_pcm_uframes_t)avail);
-        if (wr > 0)
+        if (wr > 0) {
             s->unfed = 0;
+            stream_given(s, wr);
+        }
         if (wr < 0 && wr != -EAGAIN && stream_prepare(s) < 0)
             stream_schedule_reopen(s);
         return;
@@ -501,6 +564,7 @@ io_cb(pa_mainloop_api *a, pa_io_event *e, int fd, pa_io_event_flags_t events,
     }
     if (wr > 0) {
         s->unfed = 0;
+        stream_given(s, wr);
         if (!s->pcm_started && snd_pcm_state(s->pcm) == SND_PCM_STATE_RUNNING)
             s->pcm_started = 1;
         ring_drop(s->rb, (size_t)wr * fs);
@@ -563,17 +627,6 @@ static unsigned
 stream_dry_cap_ms(pa_stream *s)
 {
     return (unsigned)(2 * (s->configured_sink_usec / 1000)) + SHIM_UNDERFLOW_MARGIN_MS;
-}
-
-/* Milliseconds by the clock that is never set. */
-static int64_t
-now_ms(void)
-{
-    struct timespec now;
-
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
-        return 0;
-    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
 static long
@@ -1464,6 +1517,8 @@ stream_take_opening(pa_stream *s)
         goto fail;
     s->out_enabled = 1;
     s->pcm_started = 0;
+    s->given = 0;
+    s->in_vain = 0;
     if (s->ss.rate)
         s->configured_sink_usec =
             (pa_usec_t)((uint64_t)o->buffer * 1000000ULL / s->ss.rate);

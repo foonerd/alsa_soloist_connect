@@ -466,6 +466,7 @@ Every line the library can print:
 | `pcm underrun: the device ran empty while the library was feeding it (ring=N bytes, paused=P)` | an underrun. The library held `N` bytes for the card, or with `paused=1` was giving it the silence of a paused stream, and the card ran empty all the same: the library's thread did not get to write in time. Of the three this is the one that tells of a player that does not keep up |
 | `avail ERR` / `writei ERR, avail=N` | an ALSA error on the I/O path; recovered with one prepare. `avail Broken pipe` is the card found run dry, and nothing is wrong: it is written at the end of a playlist, with the `underflow` line, and when a stream that was emptied (a seek, a track change) stayed paused for longer than the card holds audio and is then told to play. The card is prepared and the next audio plays. The line that follows says why the card ran empty |
 | `pcm prepared, its descriptor still in error` | the prepare succeeded and the card's descriptor reports an error all the same: the far end of the device has gone. The handle is dead; `pcm dead, reopen scheduled` follows |
+| `pcm stopped N times in a row without playing what it was given` | the card was recovered each time without an error and failed again at once: it answered the next write with an error, or took audio and stopped before it could have played a third of it. The handle is taken for dead; `pcm dead, reopen scheduled` follows. A card that runs empty because the audio came late is never counted |
 | `pcm prepare failed` / `pcm dead, reopen scheduled` | the handle is dead; closed and reopened away from the I/O thread. Under a stream that plays the stream's timer opens the card again, 50 ms later; a device that died within 800 ms of its open is waited for longer each time, 100, 200, 400 and then 800 ms, until one has stayed whole for 800 ms; a paused stream that is flushed opens it in that flush, once the close has returned. If the hand-over file is there at that moment, `pcm close handed off keep=1` stands in the place of `pcm dead, reopen scheduled`: the dead handle is given up as at any hand-over, see [Sharing the card](#sharing-the-card-with-another-player) |
 | `pcm close handed off keep=1` | the card was released on request, position held; `keep=0` on disconnect |
 | `stream disconnect` | Soloist closed the stream |
@@ -776,7 +777,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Forty-five tests. Twenty-nine use controlled ALSA responses without opening
+Forty-six tests. Twenty-nine use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -971,6 +972,15 @@ file is gone; a card that is found held at the end of such an open is waited
 for as any other; and without a thread to be had the open is made in the
 call.
 
+Another, also with the loop running, plays on a device that fails again
+right after every recovery: it answers every write with an error, or takes
+what it is given and stops as soon as it starts. The loop does not turn on
+it, the log is not filled, no more audio is used up than the time is long,
+the device is closed and opened again less and less often, and the audio
+goes on once the fault is over. A device that runs empty twelve times in a
+row because the client is late is kept, and so is one that is done with the
+audio in half the time it lasts.
+
 Ten use the built library and only the calls a client makes, each in a
 process of its own. In six the threaded loop is stopped while another
 thread has the lock, which the stop waits for, also for longer than 2 s;
@@ -1003,7 +1013,7 @@ what others can read of it: the key nowhere, and every other argument and
 variable as it was. It is skipped where the system does not say where the
 command line is, as under QEMU's emulation of another processor.
 
-The three tests against ALSA itself make their lookups as the system's
+The four tests against ALSA itself make their lookups as the system's
 alsa-lib has them made: on a held configuration with alsa-lib 1.1.2 or
 later, which the container has.
 

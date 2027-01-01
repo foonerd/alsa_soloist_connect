@@ -178,8 +178,9 @@ if(BUILD_TESTING)
     # lookup a process makes, and that is what this one is about.
     add_test(NAME open-failing-hook COMMAND shim_open_test $<TARGET_FILE:shim_test_pcm_fixed> failing-hook)
     add_test(NAME open-slow COMMAND shim_open_test $<TARGET_FILE:shim_test_pcm_fixed> slow-open)
+    add_test(NAME open-recoveries COMMAND shim_open_test $<TARGET_FILE:shim_test_pcm_fixed> recoveries)
     set_tests_properties(open-held-device open-failing-hook PROPERTIES TIMEOUT 30)
-    set_tests_properties(open-slow PROPERTIES TIMEOUT 60)
+    set_tests_properties(open-slow open-recoveries PROPERTIES TIMEOUT 60)
     # A test refuses the library a thread.
     set_property(TARGET shim_open_test APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--wrap=pthread_create")
 

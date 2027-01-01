@@ -203,6 +203,12 @@ struct pa_stream {
      * is given what there is. Stands until the device takes frames. */
     int unfed;
     int first_write_pending;
+    /* The frames the device took since it was last prepared, when it took
+     * the first of them, by now_us, and how often in a row it has stopped
+     * since without having played them. */
+    int64_t given;
+    int64_t given_at;
+    unsigned in_vain;
     int drop_unsafe;
     pa_time_event *underflow_ev;
     int underflow_sent;

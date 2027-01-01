@@ -333,6 +333,15 @@ device_descriptor(pa_context *context, pa_stream *stream, int fd)
     stream->out_enabled = 1;
 }
 
+/* The stand-in device has no clock. Here it has had the time to play all it
+ * was given, as a card has that ran empty. */
+static void
+device_has_played(pa_stream *stream)
+{
+    stream->given = 1;
+    stream->given_at = 0;
+}
+
 static void
 free_stream(pa_stream *stream)
 {
@@ -1131,6 +1140,7 @@ dryspell_cases(pa_context *context)
         shim_stream_update_timing(stream);
         pcm_state = SND_PCM_STATE_XRUN;
         delay_error = -EPIPE;
+        device_has_played(stream);
         shim_stream_poll_error(stream);
         check("poll error prepares once", prepare_calls, prepares + 1);
         check("poll error produces PREPARED", pcm_state, SND_PCM_STATE_PREPARED);
@@ -1147,6 +1157,7 @@ dryspell_cases(pa_context *context)
         shim_stream_update_timing(stream);
         pcm_state = SND_PCM_STATE_XRUN;
         delay_error = -EPIPE;
+        device_has_played(stream);
         shim_stream_poll_error(stream);
         shim_stream_update_timing(stream);
         check("poll error credits only submitted audio", stream->timing.read_index, 3 * second - sizeof(samples));
@@ -2436,6 +2447,7 @@ first_write_cases(pa_context *context)
      * none while the library's buffer is full. */
     frames = writei_frames;
     keep_begin(context);
+    device_has_played(stream);
     shim_stream_poll_error(stream);
     keep_end(context);
     check("recovered: the device has not started", pcm_state, SND_PCM_STATE_PREPARED);
@@ -2484,6 +2496,7 @@ first_write_cases(pa_context *context)
      * and does not wait to hear from it. The loop's call leaves it alone:
      * nothing is written and no dry spell begins. */
     keep_begin(context);
+    device_has_played(stream);
     shim_stream_poll_error(stream);
     check("flushed: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
     keep_end(context);
@@ -2512,6 +2525,7 @@ first_write_cases(pa_context *context)
     /* Paused before the loop's turn: a device that has not started is
      * given nothing, silence neither. */
     keep_begin(context);
+    device_has_played(stream);
     shim_stream_poll_error(stream);
     check("paused: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
     keep_end(context);
@@ -2552,6 +2566,7 @@ first_write_cases(pa_context *context)
     device_descriptor(context, stream, tick[0]);
     run_deferred(context);
     keep_begin(context);
+    device_has_played(stream);
     shim_stream_poll_error(stream);
     check("let go: write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
     keep_end(context);

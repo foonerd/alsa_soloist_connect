@@ -56,6 +56,18 @@
  * lives_noted_in
  *          a path; an "o" is added to the file of that name when an open of
  *          the device begins, and an "x" when the device has been closed
+ * clocked  1: the device plays what it is given at its rate, tells of room
+ *          once in a period, and stops when it has played all of it. It
+ *          cannot be made to hang up. 2: it is done with it in half the
+ *          time, as a plug-in is that hands the audio on to a program with
+ *          a buffer of its own
+ * write_fails_while
+ *          a path; for as long as a file of that name is there the device
+ *          takes nothing and answers a write with an error. Its prepare
+ *          succeeds
+ * stops_at_start_while
+ *          a path; for as long as a file of that name is there a clocked
+ *          device takes what it is given and stops as soon as it is started
  *
  * Two channels of S16.
  */
@@ -67,6 +79,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/timerfd.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -78,6 +91,10 @@ struct fixed {
     char *prepares_counted_in;
     char *refusals_counted_in;
     char *lives_noted_in;
+    char *write_fails_while;
+    char *stops_at_start_while;
+    struct timespec started;
+    int clocked;
     int far_end;
     int second;
     int quiet;
@@ -149,8 +166,23 @@ fixed_ready(struct fixed *f, int ready)
 static int
 fixed_start(snd_pcm_ioplug_t *io)
 {
-    fixed_ready(io->private_data, 1);
+    struct fixed *f = io->private_data;
+
+    clock_gettime(CLOCK_MONOTONIC, &f->started);
+    fixed_ready(f, 1);
     return 0;
+}
+
+/* The frames a clocked device has played since it was started. */
+static snd_pcm_uframes_t
+fixed_played(const struct fixed *f)
+{
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (snd_pcm_uframes_t)(((int64_t)(now.tv_sec - f->started.tv_sec) * 1000000000 +
+                                (now.tv_nsec - f->started.tv_nsec)) *
+                               f->io.rate * f->clocked / 1000000000);
 }
 
 static int
@@ -218,6 +250,13 @@ fixed_poll_revents(snd_pcm_ioplug_t *io, struct pollfd *pfd, unsigned int nfds,
     if (f->hang_up_refused && (pfd[0].revents & (POLLERR | POLLHUP | POLLNVAL)))
         return -EIO;
     *revents = pfd[0].revents;
+    if (f->clocked)
+    {
+        uint64_t ticks;
+
+        *revents = (pfd[0].revents & POLLIN) ? POLLOUT : 0;
+        (void)!read(io->poll_fd, &ticks, sizeof(ticks));
+    }
     if (f->quiet)
         *revents = (pfd[0].revents & POLLIN) ? POLLOUT : 0;
     if (f->hangs_up_when)
@@ -233,8 +272,16 @@ static snd_pcm_sframes_t
 fixed_pointer(snd_pcm_ioplug_t *io)
 {
     struct fixed *f = io->private_data;
+    snd_pcm_uframes_t played;
 
-    return (snd_pcm_sframes_t)(f->taken % io->buffer_size);
+    if (!f->clocked)
+        return (snd_pcm_sframes_t)(f->taken % io->buffer_size);
+    if (io->state != SND_PCM_STATE_RUNNING)
+        return 0;
+    played = fixed_played(f);
+    if (played >= f->taken || (f->stops_at_start_while && access(f->stops_at_start_while, F_OK) == 0))
+        return -EPIPE;
+    return (snd_pcm_sframes_t)(played % io->buffer_size);
 }
 
 static snd_pcm_sframes_t
@@ -243,6 +290,8 @@ fixed_transfer(snd_pcm_ioplug_t *io, const snd_pcm_channel_area_t *areas,
 {
     struct fixed *f = io->private_data;
 
+    if (f->write_fails_while && access(f->write_fails_while, F_OK) == 0)
+        return -EIO;
     /* The pointer is told modulo the buffer, so a whole buffer taken in
      * one piece would read as nothing taken. */
     if (size >= io->buffer_size)
@@ -274,6 +323,8 @@ fixed_free(struct fixed *f)
     free(f->prepares_counted_in);
     free(f->refusals_counted_in);
     free(f->lives_noted_in);
+    free(f->write_fails_while);
+    free(f->stops_at_start_while);
     free(f);
 }
 
@@ -344,10 +395,12 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
 {
     snd_config_iterator_t i, next;
     long rate = 48000, period = 1024, periods = 8, quiet = 0, descriptors = 1, hang_up_refused = 0;
+    long clocked = 0;
     const char *close_waits_for = NULL, *busy_while = NULL;
     const char *hangs_up_when = NULL, *prepares_counted_in = NULL;
     const char *refusals_counted_in = NULL;
     const char *open_waits_for = NULL, *lives_noted_in = NULL;
+    const char *write_fails_while = NULL, *stops_at_start_while = NULL;
     struct fixed *f;
     int ends[2];
     int err;
@@ -387,6 +440,12 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
             continue;
         if (!strcmp(id, "lives_noted_in") && snd_config_get_string(n, &lives_noted_in) == 0)
             continue;
+        if (!strcmp(id, "clocked") && snd_config_get_integer(n, &clocked) == 0)
+            continue;
+        if (!strcmp(id, "write_fails_while") && snd_config_get_string(n, &write_fails_while) == 0)
+            continue;
+        if (!strcmp(id, "stops_at_start_while") && snd_config_get_string(n, &stops_at_start_while) == 0)
+            continue;
         SNDERR("shim_fixed: unknown or malformed field %s", id);
         return -EINVAL;
     }
@@ -395,6 +454,10 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
     if (rate < 1 || rate > 768000 || period < 1 || period > 65536 || periods < 2 || periods > 64)
         return -EINVAL;
     if (quiet && hangs_up_when)
+        return -EINVAL;
+    if (clocked < 0 || clocked > 2)
+        return -EINVAL;
+    if (clocked && (quiet || hangs_up_when || descriptors != 1))
         return -EINVAL;
     if (descriptors < 1 || descriptors > 2 || (descriptors == 2 && quiet))
         return -EINVAL;
@@ -412,7 +475,9 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
         (hangs_up_when && !(f->hangs_up_when = strdup(hangs_up_when))) ||
         (prepares_counted_in && !(f->prepares_counted_in = strdup(prepares_counted_in))) ||
         (refusals_counted_in && !(f->refusals_counted_in = strdup(refusals_counted_in))) ||
-        (lives_noted_in && !(f->lives_noted_in = strdup(lives_noted_in))))
+        (lives_noted_in && !(f->lives_noted_in = strdup(lives_noted_in))) ||
+        (write_fails_while && !(f->write_fails_while = strdup(write_fails_while))) ||
+        (stops_at_start_while && !(f->stops_at_start_while = strdup(stops_at_start_while))))
     {
         fixed_free(f);
         return -ENOMEM;
@@ -423,9 +488,19 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
     f->io.private_data = f;
     f->quiet = quiet != 0;
     f->hang_up_refused = hang_up_refused != 0;
+    f->clocked = (int)clocked;
     /* Always ready to be written to, unless it is quiet until started. */
     if (f->quiet)
         f->io.poll_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    else if (f->clocked)
+    {
+        const long ns = (long)((int64_t)period * 1000000000 / rate / clocked);
+        const struct itimerspec tick = {{ns / 1000000000, ns % 1000000000}, {ns / 1000000000, ns % 1000000000}};
+
+        f->io.poll_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+        if (f->io.poll_fd >= 0)
+            timerfd_settime(f->io.poll_fd, 0, &tick, NULL);
+    }
     else if (descriptors == 2)
     {
         f->io.poll_fd = -1;
@@ -452,7 +527,7 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
     }
     else
         f->io.poll_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
-    f->io.poll_events = (f->quiet || (f->hangs_up_when && descriptors == 1)) ? POLLIN : POLLOUT;
+    f->io.poll_events = (f->quiet || f->clocked || (f->hangs_up_when && descriptors == 1)) ? POLLIN : POLLOUT;
     if (f->io.poll_fd < 0)
     {
         err = -errno;
