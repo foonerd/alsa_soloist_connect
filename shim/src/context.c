@@ -72,6 +72,10 @@ pa_context_connect(pa_context *c, const char *server, pa_context_flags_t flags,
     (void)flags;
     (void)api;
     shim_api("pa_context_connect");
+    if (shim_forked(c->api)) {
+        c->error = PA_ERR_FORKED;
+        return -PA_ERR_FORKED;
+    }
     context_set_state(c, PA_CONTEXT_CONNECTING);
     context_set_state(c, PA_CONTEXT_READY);
     shim_log("context ready\n");

@@ -2169,6 +2169,10 @@ pa_stream_connect_playback(pa_stream *s, const char *dev,
     (void)dev;
     (void)volume;
     (void)sync;
+    if (shim_forked(s->c->api)) {
+        s->c->error = PA_ERR_FORKED;
+        return -PA_ERR_FORKED;
+    }
     adjust_attr(s, attr);
     s->paused = corked;
     s->want_running = !corked;

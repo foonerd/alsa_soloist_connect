@@ -16,12 +16,16 @@
  *   shim_loop_test log-threads    four threads make calls that the
  *                                 diagnostics write a line for
  *   shim_loop_test timer-once     timers of the program's own
+ *   shim_loop_test started        what a program inherits that the client
+ *                                 starts, and what a copy of the client may
+ *                                 do
  *
  * All but stop-own and unlock-other, which are calls a PulseAudio library
  * does not allow, give the same answers with such a library.
  */
 #include <pulse/pulseaudio.h>
 
+#include <fcntl.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <semaphore.h>
@@ -31,6 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -459,6 +464,65 @@ timer_once(void)
     pa_threaded_mainloop_unlock(loop);
 }
 
+#define MOST_FILES 256
+
+/* Which files are open, and how many of them a started program would have
+ * that were not open before. */
+static int
+files_handed_on(unsigned char *open_before, int note)
+{
+    int fd, flags, count = 0;
+
+    for (fd = 0; fd < MOST_FILES; fd++) {
+        flags = fcntl(fd, F_GETFD);
+        if (note)
+            open_before[fd] = flags >= 0;
+        else if (flags >= 0 && !open_before[fd] && !(flags & FD_CLOEXEC))
+            count++;
+    }
+    return count;
+}
+
+/*
+ * A program that the client starts has no use for the loop's files, and they
+ * are not handed on to it. A copy of the client that has not become another
+ * program has no loop that runs: it is told so when it wants to connect.
+ */
+static void
+started(void)
+{
+    static const pa_sample_spec spec = { PA_SAMPLE_FLOAT32LE, 44100, 2 };
+    unsigned char open_before[MOST_FILES];
+    pa_threaded_mainloop *other;
+    pa_context *context;
+    pa_stream *stream;
+    int status = 0;
+    pid_t copy;
+
+    files_handed_on(open_before, 1);
+    other = pa_threaded_mainloop_new();
+    check("a second loop", other != NULL, 1);
+    check("files of it that a started program has", files_handed_on(open_before, 0), 0);
+
+    context = pa_context_new(pa_threaded_mainloop_get_api(other), "started");
+    stream = pa_stream_new(context, "started", &spec, NULL);
+    copy = fork();
+    if (copy == 0) {
+        status = pa_context_connect(context, NULL, PA_CONTEXT_NOFLAGS, NULL) == -PA_ERR_FORKED;
+        status |= (pa_context_errno(context) == PA_ERR_FORKED) << 1;
+        status |= (pa_stream_connect_playback(stream, NULL, NULL, PA_STREAM_START_CORKED,
+                                              NULL, NULL) == -PA_ERR_FORKED) << 2;
+        _exit(status);
+    }
+    check("the copy has ended", copy > 0 && waitpid(copy, &status, 0) == copy && WIFEXITED(status), 1);
+    check("the copy cannot connect, and is told why", WEXITSTATUS(status), 7);
+    check("the client itself can", pa_context_connect(context, NULL, PA_CONTEXT_NOFLAGS, NULL), 0);
+    pa_stream_unref(stream);
+    pa_context_disconnect(context);
+    pa_context_unref(context);
+    pa_threaded_mainloop_free(other);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -475,6 +539,7 @@ main(int argc, char **argv)
         { "signal-early", signal_early },
         { "log-threads", log_threads },
         { "timer-once", timer_once },
+        { "started", started },
     };
     sigset_t waited;
     size_t i;

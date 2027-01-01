@@ -5,6 +5,7 @@
 #include <pulse/pulseaudio.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 #include <time.h>
 
 #define SHIM_EXPORT __attribute__((visibility("default")))
@@ -65,6 +66,7 @@ struct pa_mainloop {
     pa_mainloop_api api;
     pthread_mutex_t *poll_lock;
     int wakeup[2];
+    pid_t made_by;
     int quit;
     int retval;
     pa_io_event **io;
@@ -213,6 +215,7 @@ void shim_scrub_cmdline_secrets(void);
 void shim_api(const char *fn);
 void shim_api_hot(const char *fn);
 void shim_wakeup(pa_mainloop *m);
+int shim_forked(const pa_mainloop_api *a);
 void shim_op_launch(pa_operation *op);
 void shim_defer_held(pa_mainloop_api *api, pa_defer_event_cb_t cb, void *userdata,
                      void (*let_go)(void *userdata));

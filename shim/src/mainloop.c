@@ -565,13 +565,13 @@ pa_threaded_mainloop_new(void)
     pa_mainloop *m = calloc(1, sizeof(*m));
     pthread_mutexattr_t attr;
 
-    if (pipe(m->wakeup) < 0) {
+    /* Not for a program that the client starts. */
+    if (pipe2(m->wakeup, O_NONBLOCK | O_CLOEXEC) < 0) {
         free(m);
         free(tm);
         return NULL;
     }
-    fcntl(m->wakeup[0], F_SETFL, O_NONBLOCK);
-    fcntl(m->wakeup[1], F_SETFL, O_NONBLOCK);
+    m->made_by = getpid();
     m->api.userdata = m;
     m->api.io_new = api_io_new;
     m->api.io_enable = api_io_enable;
@@ -639,6 +639,16 @@ pa_threaded_mainloop_free(pa_threaded_mainloop *tm)
     pthread_mutex_destroy(&tm->lock);
     pthread_cond_destroy(&tm->cond);
     free(tm);
+}
+
+/* Whether the caller is a copy of the process that made the loop. The loop's
+ * thread is not in the copy, and nothing it connects would ever run. */
+int
+shim_forked(const pa_mainloop_api *a)
+{
+    const pa_mainloop *m = a->userdata;
+
+    return m->made_by != getpid();
 }
 
 SHIM_EXPORT
