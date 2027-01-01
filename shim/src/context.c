@@ -84,9 +84,14 @@ pa_context_connect(pa_context *c, const char *server, pa_context_flags_t flags,
         c->error = PA_ERR_FORKED;
         return -PA_ERR_FORKED;
     }
+    /* The client may let go of it, or end it, when it is told. */
+    c->ref++;
     context_set_state(c, PA_CONTEXT_CONNECTING);
-    context_set_state(c, PA_CONTEXT_READY);
-    shim_log("context ready\n");
+    if (c->state == PA_CONTEXT_CONNECTING) {
+        context_set_state(c, PA_CONTEXT_READY);
+        shim_log("context ready\n");
+    }
+    pa_context_unref(c);
     return 0;
 }
 
@@ -97,8 +102,9 @@ pa_context_disconnect(pa_context *c)
     int i, left = c->nstreams;
 
     shim_api("pa_context_disconnect");
-    /* The client is told of each, and may let go of any of them then: the
-     * next one is looked for anew. */
+    /* The client is told of each, and may let go of any of them then, and
+     * of the context: the next one is looked for anew. */
+    c->ref++;
     for (i = 0; i < c->nstreams && left > 0;) {
         pa_stream *s = c->streams[i];
 
@@ -113,6 +119,7 @@ pa_context_disconnect(pa_context *c)
         i = 0;
     }
     context_set_state(c, PA_CONTEXT_TERMINATED);
+    pa_context_unref(c);
 }
 
 SHIM_EXPORT

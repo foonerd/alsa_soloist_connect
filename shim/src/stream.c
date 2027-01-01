@@ -472,17 +472,12 @@ stream_prepare(pa_stream *s)
 }
 
 static void
-io_cb(pa_mainloop_api *a, pa_io_event *e, int fd, pa_io_event_flags_t events,
-      void *userdata)
+stream_feed(pa_stream *s, pa_io_event_flags_t events)
 {
-    pa_stream *s = userdata;
     snd_pcm_sframes_t avail, wr;
     size_t fs, got, nbytes;
     int paused;
 
-    (void)a;
-    (void)e;
-    (void)fd;
     shim_stream_maybe_yield(s);
     /*
      * A device that was found dead is taken away on the loop's next turn,
@@ -594,6 +589,25 @@ io_cb(pa_mainloop_api *a, pa_io_event *e, int fd, pa_io_event_flags_t events,
 }
 
 /*
+ * The client may let go of its stream in any call that is made to it, and
+ * such a call is made in the middle of the work on the stream: the stream is
+ * held until the work is done.
+ */
+static void
+io_cb(pa_mainloop_api *a, pa_io_event *e, int fd, pa_io_event_flags_t events,
+      void *userdata)
+{
+    pa_stream *s = userdata;
+
+    (void)a;
+    (void)e;
+    (void)fd;
+    s->ref++;
+    stream_feed(s, events);
+    pa_stream_unref(s);
+}
+
+/*
  * The poll reported the PCM in error: an underrun on a hardware device,
  * a hangup, a dead descriptor. The mainloop hands it here before the I/O
  * callback runs, so the recovery is the one stream_prepare does, with the
@@ -609,8 +623,10 @@ shim_stream_poll_error(pa_stream *s)
         return;
     shim_log("poll error, pcm %s\n",
              snd_pcm_state_name(snd_pcm_state(s->pcm)));
+    s->ref++; /* as in io_cb */
     if (stream_prepare(s) < 0)
         stream_schedule_reopen(s);
+    pa_stream_unref(s);
 }
 
 /*
@@ -2351,8 +2367,10 @@ pa_stream_connect_playback(pa_stream *s, const char *dev,
         return 0;
     }
     if (stream_yield_holds(s) || stream_open_pcm(s) < 0) {
+        s->ref++; /* the client may let go of it when it is told */
         stream_set_state(s, PA_STREAM_READY);
         shim_stream_schedule_acquire(s);
+        pa_stream_unref(s);
         return 0;
     }
     stream_set_state(s, PA_STREAM_READY);

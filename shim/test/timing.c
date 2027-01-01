@@ -3944,6 +3944,103 @@ given_up_cases(pa_threaded_mainloop *mainloop, pa_context *context)
     close(other[1]);
 }
 
+static unsigned let_go_of;
+
+/* A client that is done with its stream when it is first told anything of it.
+ * Of the end of the stream it is told in the middle of that. */
+static void
+lets_go_of_it(pa_stream *stream, void *userdata)
+{
+    (void)userdata;
+    let_go_of++;
+    if (let_go_of > 1)
+        return;
+    pa_stream_disconnect(stream);
+    pa_stream_unref(stream);
+}
+
+/* And one that is done with the context, and with a stream of it. */
+static void
+context_let_go_of(pa_context *context, void *userdata)
+{
+    (void)userdata;
+    let_go_of++;
+    if (let_go_of > 1)
+        return;
+    pa_context_disconnect(context);
+    pa_context_unref(context);
+}
+
+static void
+last_stream_let_go_of(pa_stream *stream, void *userdata)
+{
+    let_go_of++;
+    pa_stream_unref(stream);
+    pa_context_unref(userdata);
+}
+
+/*
+ * A client may let go of a stream, or of the context, in any call the library
+ * makes to it. That call is made in the middle of the library's own work, and
+ * the work goes on after it: what it is done on must still be there. Memory
+ * that is used after it was given back shows with the address sanitizer.
+ */
+static void
+let_go_in_call_cases(pa_context *context)
+{
+    pa_context *other;
+    pa_stream *stream;
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 44100, 2};
+
+    stream = ran_empty_stream(context, "let go in a call: started");
+    pa_stream_set_started_callback(stream, lets_go_of_it, NULL);
+    let_go_of = 0;
+    pcm_avail = 1024;
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("let go in a call: told that it started", let_go_of, 1);
+    closes_done();
+
+    stream = ran_empty_stream(context, "let go in a call: the device is dead");
+    pa_stream_set_underflow_callback(stream, lets_go_of_it, NULL);
+    let_go_of = 0;
+    pcm_avail = -EIO;
+    avail_after_prepare = -EIO;
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("let go in a call: told of the underflow", let_go_of, 1);
+    closes_done();
+
+    stream = ran_empty_stream(context, "let go in a call: the poll finds an error");
+    pa_stream_set_underflow_callback(stream, lets_go_of_it, NULL);
+    let_go_of = 0;
+    pcm_avail = -EIO;
+    avail_after_prepare = -EIO;
+    shim_stream_poll_error(stream);
+    check("let go in a call: told of the underflow at the poll's error", let_go_of, 1);
+    closes_done();
+
+    stream = pa_stream_new(context, "let go in a call", &spec, NULL);
+    pa_stream_set_state_callback(stream, lets_go_of_it, NULL);
+    let_go_of = 0;
+    check("let go in a call: connect", pa_stream_connect_playback(stream, NULL, NULL, 0, NULL, NULL), 0);
+    check("let go in a call: told that it is connected, and that it is not", let_go_of, 2);
+    closes_done();
+
+    other = pa_context_new(context->api, "let go in a call");
+    pa_context_set_state_callback(other, context_let_go_of, NULL);
+    let_go_of = 0;
+    check("let go in a call: the context's connect", pa_context_connect(other, NULL, PA_CONTEXT_NOFLAGS, NULL), 0);
+    check("let go in a call: told that it connects, and that it is gone", let_go_of, 2);
+
+    other = pa_context_new(context->api, "let go in a call");
+    check("let go in a call: a context with a stream", pa_context_connect(other, NULL, PA_CONTEXT_NOFLAGS, NULL), 0);
+    stream = pa_stream_new(other, "let go in a call", &spec, NULL);
+    stream->state = PA_STREAM_READY;
+    pa_stream_set_state_callback(stream, last_stream_let_go_of, other);
+    let_go_of = 0;
+    pa_context_disconnect(other);
+    check("let go in a call: told that the stream is gone", let_go_of, 1);
+}
+
 #define LETS_GO 200000
 
 static void *
@@ -4555,6 +4652,8 @@ int main(int argc, char **argv)
         config_held_cases();
     else if (argc == 2 && strcmp(argv[1], "interrupted") == 0)
         interrupted_cases(context);
+    else if (argc == 2 && strcmp(argv[1], "let-go-in-call") == 0)
+        let_go_in_call_cases(context);
     else if (argc == 2 && strcmp(argv[1], "given-up") == 0)
         given_up_cases(mainloop, context);
     else if (argc == 2 && strcmp(argv[1], "let-go-by-two") == 0)
