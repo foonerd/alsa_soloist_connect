@@ -145,17 +145,57 @@ int __wrap_snd_pcm_nonblock(snd_pcm_t *pcm, int nonblock)
  * device, and it is found, as the open that follows finds it. What is given
  * back is the library's to delete.
  */
+static unsigned config_updates;
+static unsigned config_held;
+static unsigned config_let_go;
+static unsigned searches;
+static unsigned searches_on_held;
+static int search_error;
+static snd_config_t *held_tree;
+
 int __wrap_snd_config_update(void)
 {
+    config_updates++;
     return 0;
 }
+
+/*
+ * The two calls by which alsa-lib 1.1.2 and later hand the configuration
+ * out held. The library asks for them weakly. Built with SHIM_TEST_OLD_ALSA
+ * this program has no stand-in for them, and the request stays empty, as it
+ * does with an older alsa-lib.
+ */
+#ifndef SHIM_TEST_OLD_ALSA
+static int held_error;
+
+int __wrap_snd_config_update_ref(snd_config_t **top)
+{
+    if (held_error)
+        return held_error;
+    if (!held_tree && snd_config_top(&held_tree) < 0)
+        return -ENOMEM;
+    config_held++;
+    *top = held_tree;
+    return 0;
+}
+
+void __wrap_snd_config_unref(snd_config_t *top)
+{
+    if (top == held_tree)
+        config_let_go++;
+}
+#endif
 
 int __wrap_snd_config_search_definition(snd_config_t *config, const char *base,
                                         const char *name, snd_config_t **result)
 {
-    (void)config;
     (void)base;
     (void)name;
+    searches++;
+    if (held_tree && config == held_tree && config_held == config_let_go + 1)
+        searches_on_held++;
+    if (search_error)
+        return search_error;
     return snd_config_top(result);
 }
 
@@ -3604,6 +3644,41 @@ turned_off_cases(pa_threaded_mainloop *mainloop, pa_context *context)
     free_stream(stream);
 }
 
+/*
+ * The lookup before an open searches ALSA's configuration. An update may
+ * free the tree it replaces, so the lookup searches a tree it holds, where
+ * alsa-lib hands one out held, and lets it go on every way out. An older
+ * alsa-lib has no such call: there the lookup goes by the global tree
+ * after an update, as before. Both ways are run: this program is built a
+ * second time without the stand-ins of the two calls.
+ */
+static void
+config_held_cases(void)
+{
+    char said[256];
+
+    check("lookup: the device is found", stream_look_up_device("default", said, sizeof(said)), 0);
+    search_error = -ENOENT;
+    check("lookup: a device that is not found", stream_look_up_device("default", said, sizeof(said)), -ENOENT);
+    search_error = 0;
+    check("lookup: each search is made", searches, 2);
+#ifndef SHIM_TEST_OLD_ALSA
+    check("lookup: each search had the tree handed out held", config_held, 2);
+    check("lookup: each search ran on the tree that was held", searches_on_held, 2);
+    check("lookup: the tree is let go on every way out", config_let_go, 2);
+    check("lookup: the global tree is not gone by", config_updates, 0);
+    held_error = -ENOMEM;
+    check("lookup: no tree handed out: the error is told", stream_look_up_device("default", said, sizeof(said)), -ENOMEM);
+    held_error = 0;
+    check("lookup: no tree handed out: nothing is searched", searches, 2);
+    check("lookup: no tree handed out: nothing is let go", config_let_go, 2);
+#else
+    check("older alsa-lib: no tree is handed out held", config_held, 0);
+    check("older alsa-lib: the configuration is updated before each search", config_updates, 2);
+    check("older alsa-lib: nothing is let go", config_let_go, 0);
+#endif
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -3647,6 +3722,8 @@ int main(int argc, char **argv)
         ran_empty_cases(context);
     else if (argc == 2 && strcmp(argv[1], "turned-off") == 0)
         turned_off_cases(mainloop, context);
+    else if (argc == 2 && strcmp(argv[1], "config-held") == 0)
+        config_held_cases();
     else
         return 2;
     pa_context_unref(context);

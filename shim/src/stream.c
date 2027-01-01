@@ -852,25 +852,45 @@ pcm_holders_note(char *buf, size_t buflen)
  * of it are given back for the line that is written when the open then
  * succeeds. A lookup that fails for the device's own sake is followed by an
  * open that fails and says why, so nothing is said of it here.
+ *
+ * An update of ALSA's configuration may free the tree it replaces, and any
+ * thread of the process may make one. So the lookup searches a tree it
+ * holds: alsa-lib 1.1.2 and later hand the configuration out held, and it
+ * stays whole until it is let go. An older alsa-lib does not have the two
+ * calls. They are asked for weakly: where they are absent the library
+ * loads all the same, the two names are null, and the lookup goes by the
+ * global tree after an update.
  */
+extern int snd_config_update_ref(snd_config_t **top) __attribute__((weak));
+extern void snd_config_unref(snd_config_t *top) __attribute__((weak));
+
 static int
 stream_look_up_device(const char *dev, char *said, size_t saidlen)
 {
-    snd_config_t *found = NULL;
+    snd_config_t *top = NULL, *found = NULL;
+    int held = snd_config_update_ref && snd_config_unref;
     int err;
 
     said[0] = '\0';
     alsa_said[0] = '\0';
     snd_lib_error_set_handler(keep_alsa);
-    err = snd_config_update();
-    if (err >= 0)
-        err = snd_config_search_definition(snd_config, "pcm", dev, &found);
-    snd_lib_error_set_handler(NULL);
-    if (err >= 0) {
-        if (found)
-            snd_config_delete(found);
-        return 0;
+    if (held) {
+        err = snd_config_update_ref(&top);
+        if (err < 0)
+            top = NULL;
+    } else {
+        err = snd_config_update();
+        top = snd_config;
     }
+    if (err >= 0)
+        err = snd_config_search_definition(top, "pcm", dev, &found);
+    snd_lib_error_set_handler(NULL);
+    if (err >= 0 && found)
+        snd_config_delete(found);
+    if (held && top)
+        snd_config_unref(top);
+    if (err >= 0)
+        return 0;
     snprintf(said, saidlen, "%s", alsa_said);
     return err;
 }

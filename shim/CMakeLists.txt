@@ -54,10 +54,28 @@ if(BUILD_TESTING)
     target_include_directories(shim_timing_test PRIVATE include src ${ALSA_INCLUDE_DIRS})
     target_link_libraries(shim_timing_test PRIVATE ${ALSA_LIBRARIES} m pthread)
     set_target_properties(shim_timing_test PROPERTIES LINK_FLAGS
-        "-Wl,--wrap=snd_pcm_delay,--wrap=snd_pcm_avail,--wrap=snd_pcm_state,--wrap=snd_pcm_prepare,--wrap=snd_pcm_writei,--wrap=snd_pcm_nonblock,--wrap=snd_pcm_drop,--wrap=snd_pcm_close,--wrap=snd_pcm_poll_descriptors_revents,--wrap=snd_pcm_poll_descriptors_count,--wrap=snd_pcm_open,--wrap=snd_config_update,--wrap=snd_config_search_definition,--wrap=access,--wrap=poll,--wrap=__poll_chk")
+        "-Wl,--wrap=snd_pcm_delay,--wrap=snd_pcm_avail,--wrap=snd_pcm_state,--wrap=snd_pcm_prepare,--wrap=snd_pcm_writei,--wrap=snd_pcm_nonblock,--wrap=snd_pcm_drop,--wrap=snd_pcm_close,--wrap=snd_pcm_poll_descriptors_revents,--wrap=snd_pcm_poll_descriptors_count,--wrap=snd_pcm_open,--wrap=snd_config_update,--wrap=snd_config_update_ref,--wrap=snd_config_unref,--wrap=snd_config_search_definition,--wrap=access,--wrap=poll,--wrap=__poll_chk")
     if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_C_FLAGS MATCHES "-fsanitize=[^ ]*address")
         target_compile_options(shim_timing_test PRIVATE -fno-pie)
         set_property(TARGET shim_timing_test APPEND_STRING PROPERTY LINK_FLAGS " -no-pie")
+    endif()
+    # The same program without the stand-ins of the two calls by which
+    # alsa-lib hands its configuration out held: the library's weak request
+    # for them stays empty, as it does with an alsa-lib older than 1.1.2.
+    add_executable(shim_timing_test_old_alsa
+        test/timing.c
+        src/mainloop.c
+        src/support.c
+        src/context.c
+        src/ring.c
+    )
+    target_compile_definitions(shim_timing_test_old_alsa PRIVATE SHIM_TEST_OLD_ALSA)
+    target_include_directories(shim_timing_test_old_alsa PRIVATE include src ${ALSA_INCLUDE_DIRS})
+    target_link_libraries(shim_timing_test_old_alsa PRIVATE ${ALSA_LIBRARIES} m pthread)
+    get_target_property(shim_timing_link_flags shim_timing_test LINK_FLAGS)
+    set_target_properties(shim_timing_test_old_alsa PROPERTIES LINK_FLAGS "${shim_timing_link_flags}")
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_C_FLAGS MATCHES "-fsanitize=[^ ]*address")
+        target_compile_options(shim_timing_test_old_alsa PRIVATE -fno-pie)
     endif()
     add_test(NAME timing-completion COMMAND shim_timing_test completion)
     add_test(NAME timing-lifecycle COMMAND shim_timing_test lifecycle)
@@ -74,7 +92,11 @@ if(BUILD_TESTING)
     add_test(NAME timing-held-positions COMMAND shim_timing_test held-positions)
     add_test(NAME timing-ran-empty COMMAND shim_timing_test ran-empty)
     add_test(NAME timing-turned-off COMMAND shim_timing_test turned-off)
-    set_tests_properties(timing-completion timing-lifecycle timing-precision timing-drain timing-dryspell timing-idle timing-dead-device timing-pending timing-paused-idle timing-waiting timing-loop-timer timing-first-write timing-held-positions timing-ran-empty timing-turned-off PROPERTIES TIMEOUT 30)
+    add_test(NAME timing-config-held COMMAND shim_timing_test config-held)
+    add_test(NAME timing-config-held-old-alsa COMMAND shim_timing_test_old_alsa config-held)
+    add_test(NAME timing-waiting-old-alsa COMMAND shim_timing_test_old_alsa waiting)
+    add_test(NAME timing-dead-device-old-alsa COMMAND shim_timing_test_old_alsa dead-device)
+    set_tests_properties(timing-completion timing-lifecycle timing-precision timing-drain timing-dryspell timing-idle timing-dead-device timing-pending timing-paused-idle timing-waiting timing-loop-timer timing-first-write timing-held-positions timing-ran-empty timing-turned-off timing-config-held timing-config-held-old-alsa timing-waiting-old-alsa timing-dead-device-old-alsa PROPERTIES TIMEOUT 30)
 
     # The open of the device, against ALSA itself, on a test device that is
     # held at one rate and one period (test/pcm_fixed.c).
@@ -105,7 +127,7 @@ if(BUILD_TESTING)
 
     # The tests read what each timer of the library was set for
     # (test/timer_note.h).
-    foreach(test_target shim_timing_test shim_open_test)
+    foreach(test_target shim_timing_test shim_timing_test_old_alsa shim_open_test)
         set_property(TARGET ${test_target} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--wrap=shim_after_ms")
     endforeach()
 
@@ -113,7 +135,7 @@ if(BUILD_TESTING)
     # fortifies by default compiles them (Ubuntu does), so a result that
     # must be used and is not fails the build of the tests on every system.
     if(NOT CMAKE_C_FLAGS MATCHES "-fsanitize=")
-        foreach(test_target shim_timing_test shim_open_test)
+        foreach(test_target shim_timing_test shim_timing_test_old_alsa shim_open_test)
             target_compile_options(${test_target} PRIVATE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2)
         endforeach()
     endif()

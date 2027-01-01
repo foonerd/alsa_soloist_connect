@@ -508,7 +508,12 @@ rely on is the same for both.
   loads a module that asks `libpulse` for names this library does not
   have, and fails. The library looks the device up before it opens it:
   the hook fails that lookup, the open succeeds, and the diagnostics say
-  once what ALSA said.
+  once what ALSA said. The lookup searches a configuration it holds, so
+  that an update made meanwhile by another thread cannot free it:
+  alsa-lib 1.1.2 and later hand the configuration out held. The two
+  calls for it are optional to the library. With an older alsa-lib it
+  loads all the same, and the lookup updates the configuration and goes
+  by the global one.
 - A device is waited on through every descriptor it gives, and is asked
   what they report as ALSA has a caller ask: with all of them at once, in
   the device's order, each with what the device asked it to be polled
@@ -742,7 +747,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Seventeen tests. Fifteen use controlled ALSA responses without opening
+Twenty-one tests. Nineteen use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -852,9 +857,19 @@ an audio device:
   that plays and is flushed in the same way has no wait for an
   underflow set; the event of a plain descriptor that is turned off in
   the same way is told nothing, and is told once it is asked for
-  again).
+  again);
+- the lookup before an open: each search is made on a configuration
+  that was handed out held, and it is let go on every way out, the
+  device found or not; where none is handed out the error is told and
+  nothing is searched.
 
-The sixteenth runs against ALSA itself, on a test device with no sound
+Three of the nineteen are a second build of the same program without
+the two calls of alsa-lib 1.1.2, which is how the library finds an older
+alsa-lib: the lookup updates the configuration and goes by the global
+one, and the tests of a card that is waited for and of a device that
+died pass as in the first build.
+
+One test runs against ALSA itself, on a test device with no sound
 card behind it (`test/pcm_fixed.c`): the open at the device's own rate
 and at another; what is written about a device that is not opened, and
 how often; the waits between the tries; a device that opens and dies at
@@ -889,12 +904,16 @@ order, each with what it asked for: it plays, polled for room and again
 after it was polled for nothing, and when its second descriptor hangs up
 it is found dead and opened again as the device with one is.
 
-The seventeenth is a process of its own, because it is about the first
+The last is a process of its own, because it is about the first
 lookup a process makes in ALSA's configuration. The configuration has a
 hook whose module cannot be loaded, as PulseAudio's cannot in Soloist's
 process where its ALSA plug-ins are installed. The first open of the
 process succeeds, what ALSA said of the hook is written once, and the
 next open says nothing of it.
+
+These two make their lookups as the system's alsa-lib has them made: on
+a held configuration with alsa-lib 1.1.2 or later, which the container
+has.
 
 CI runs them in the same container on every push, and once more under
 the address sanitizer, which stops a test at the first use of memory
@@ -902,7 +921,7 @@ that was freed. The release workflow runs them for each architecture
 before it archives the library. To run them under the sanitizer
 yourself, add `-DCMAKE_C_FLAGS=-fsanitize=address` to the command above.
 
-GNU AddressSanitizer builds use non-PIE linking for the two test
+GNU AddressSanitizer builds use non-PIE linking for the test
 executables; the shared library remains position-independent.
 
 Related: [issue #1: tracks never end outside Volumio](https://github.com/foonerd/alsa_soloist_connect/issues/1).
