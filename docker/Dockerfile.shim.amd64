@@ -1,4 +1,4 @@
-FROM debian:bookworm
+FROM debian:bookworm@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
 
 # Build environment for the Soloist ALSA shim.
 #
@@ -10,9 +10,19 @@ FROM debian:bookworm
 # apulse, which this replaced, and are deliberately absent so a reintroduced
 # dependency fails the build rather than being linked in silently.
 
-ENV DEBIAN_FRONTEND=noninteractive
+# The image and the packages are Debian's of one day, so that a release can be
+# built again later and compared. To move on, take a newer image and the day
+# its /etc/apt/sources.list.d/debian.sources names.
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+ENV DEBIAN_FRONTEND=noninteractive
+ARG SNAPSHOT=20261218T000000Z
+
+RUN rm /etc/apt/sources.list.d/debian.sources \
+    && printf 'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://snapshot.debian.org/archive/%s bookworm%s main\n' \
+       "debian/$SNAPSHOT" "" "debian/$SNAPSHOT" -updates "debian-security/$SNAPSHOT" -security \
+       > /etc/apt/sources.list \
+    && echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries \
+    && apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     ca-certificates \
     cmake \

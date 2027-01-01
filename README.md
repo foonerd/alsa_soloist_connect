@@ -57,7 +57,7 @@ The tag and `SOURCE_REVISION` identify the bytes. Changes are in [`shim/CHANGELO
 gh attestation verify libpulse-arm64.so.0 --repo foonerd/alsa_soloist_connect
 ```
 
-You can also build it yourself. Check out the tag, run `./docker/run-docker-shim.sh <arch>` and compare `out/<arch>/libpulse.so.0` with the release. The bytes are the same for as long as Debian 12 serves the packages it served on the day of the release.
+You can also build it yourself. Check out the tag, run `./docker/run-docker-shim.sh <arch>` and compare `out/<arch>/libpulse.so.0` with the release. From 0.2.17 on the bytes are the same whenever you do it: the build image and its compiler are Debian's of one day.
 
 ---
 
@@ -66,7 +66,7 @@ You can also build it yourself. Check out the tag, run `./docker/run-docker-shim
 | Path | What |
 |---|---|
 | `shim/` | The source, its tests, [`README.md`](shim/README.md), [`CHANGELOG.md`](shim/CHANGELOG.md) and [`ABI.txt`](shim/ABI.txt). |
-| `docker/Dockerfile.shim.{amd64,arm64,armhf}` | The build images: Debian 12 with `libasound2-dev` and a toolchain, nothing else. |
+| `docker/Dockerfile.shim.{amd64,arm64,armhf}` | The build images: Debian 12 with `libasound2-dev` and a toolchain, nothing else, as Debian had them on one day. |
 | `docker/run-docker-shim.sh` | Builds one architecture in its container, into `out/<arch>/`. |
 | `build-matrix.sh` | Builds all three. |
 | `scripts/build-shim.sh` | Runs inside the container: CMake, then the gates on what the library links, what it exports and what protects it. |

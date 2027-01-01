@@ -34,6 +34,7 @@ All notable changes to the Soloist ALSA shim, `libpulse.so.0` for Spotify Solois
 - **Whoever builds the release archive gets the release's archive.** It took the modes of the files as the checkout had them, so with another umask the same library gave an archive with another digest. The modes are the same for everyone now.
 - **The source can be a part of another project.** Its CMake file looked for its own headers in the folder of whichever project was being built, so `add_subdirectory` gave no library. It was compiled with `-O2` whatever a packager or a build type asked for; it is now where nothing is asked for.
 - **A release says where it was built.** The digests of a release lie beside the files they describe, so whoever could change a file could change its digest. Each file is attested now: a signed statement that GitHub keeps apart from the release names the commit and the workflow run it was built by, and `gh attestation verify` checks it. The actions the workflows use are named by commit.
+- **A release can be built again later.** The build image and the compiler were whatever Debian 12 had on the day, so the same source could give other bytes a month later. Both are of one day now, named in `docker/`.
 
 ## [0.2.16] - 2027-01-01
 
