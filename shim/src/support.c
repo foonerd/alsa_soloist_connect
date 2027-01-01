@@ -3,6 +3,7 @@
 
 #include <math.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -102,19 +103,32 @@ scrub_cmdline_later(void *unused)
     return NULL;
 }
 
+/*
+ * This thread is there before main(), so the program has not yet said which
+ * signals it takes where. It takes none: one that the program blocks in all
+ * its threads and waits for would be carried out here, and end the process.
+ *
+ * The library's other threads are made in calls of the program and have the
+ * signals of the thread that calls. They are left so: they open and close the
+ * device, an ALSA plug-in may start a program there, and that program would
+ * be born with every signal blocked.
+ */
 __attribute__((constructor))
 static void
 shim_start_cmdline_scrub(void)
 {
     pthread_t t;
     pthread_attr_t attr;
+    sigset_t all, were;
 
     if (pthread_attr_init(&attr) != 0)
         return;
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&t, &attr, scrub_cmdline_later, NULL) != 0) {
-        pthread_attr_destroy(&attr);
-        return;
+    sigfillset(&all);
+    if (pthread_sigmask(SIG_SETMASK, &all, &were) == 0) {
+        /* Without the thread the first pa_* call overwrites the key. */
+        (void)pthread_create(&t, &attr, scrub_cmdline_later, NULL);
+        pthread_sigmask(SIG_SETMASK, &were, NULL);
     }
     pthread_attr_destroy(&attr);
 }

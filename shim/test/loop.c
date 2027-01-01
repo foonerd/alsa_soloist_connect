@@ -11,6 +11,8 @@
  *   shim_loop_test signal-all     one signal while two threads wait
  *   shim_loop_test stop-long      stopped while another thread has the lock
  *                                 for long
+ *   shim_loop_test signal-early   a signal the program waits for, sent right
+ *                                 after its start
  *
  * All but stop-own and unlock-other, which are calls a PulseAudio library
  * does not allow, give the same answers with such a library.
@@ -20,11 +22,13 @@
 #include <inttypes.h>
 #include <pthread.h>
 #include <semaphore.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 static unsigned checks;
 static unsigned failures;
@@ -243,6 +247,23 @@ signal_all(void)
     check("the lock can be had after the stop", lock_is_free(), 1);
 }
 
+/*
+ * A program that waits for a signal keeps it blocked in all its threads, and
+ * does so first thing in main(). The library starts a thread as it is loaded,
+ * before that. Were the signal taken there, this process would be gone.
+ */
+static void
+signal_early(void)
+{
+    const struct timespec second = { 1, 0 };
+    sigset_t waited;
+
+    sigemptyset(&waited);
+    sigaddset(&waited, SIGUSR1);
+    check("the signal is sent", kill(getpid(), SIGUSR1), 0);
+    check("the program is told of it", sigtimedwait(&waited, NULL, &second), SIGUSR1);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -256,8 +277,14 @@ main(int argc, char **argv)
         { "unlock-other", unlock_other },
         { "signal-all", signal_all },
         { "stop-long", stop_long },
+        { "signal-early", signal_early },
     };
+    sigset_t waited;
     size_t i;
+
+    sigemptyset(&waited);
+    sigaddset(&waited, SIGUSR1);
+    pthread_sigmask(SIG_BLOCK, &waited, NULL);
 
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         if (argc == 2 && strcmp(argv[1], cases[i].name) == 0)

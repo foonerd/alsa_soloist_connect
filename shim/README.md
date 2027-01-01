@@ -751,7 +751,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Twenty-eight tests. Nineteen use controlled ALSA responses without opening
+Twenty-nine tests. Nineteen use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -928,18 +928,20 @@ file is gone; a card that is found held at the end of such an open is waited
 for as any other; and without a thread to be had the open is made in the
 call.
 
-Six use the built library and only the calls a client makes, each in a
-process of its own: the threaded loop is stopped while another thread has
-the lock, which the stop waits for, also for longer than 2 s; while another thread waits for a
-signal, which goes on when it is signalled; and by the thread that has the
-lock itself, twice, which has it twice after the stop; a thread that does
-not have the lock gives it back, which changes nothing; and one signal is
-given while two threads wait, and both go on. Each time the lock can be had
-by another thread afterwards.
+Seven use the built library and only the calls a client makes, each in a
+process of its own. In six the threaded loop is stopped while another
+thread has the lock, which the stop waits for, also for longer than 2 s;
+while another thread waits for a signal, which goes on when it is
+signalled; and by the thread that has the lock itself, twice, which has it
+twice after the stop; a thread that does not have the lock gives it back,
+which changes nothing; and one signal is given while two threads wait, and
+both go on. Each time the lock can be had by another thread afterwards. In
+the seventh the program is sent a signal of the system right after its
+start, one it blocks and waits for, and it is the program that gets it.
 
-These two make their lookups as the system's alsa-lib has them made: on
-a held configuration with alsa-lib 1.1.2 or later, which the container
-has.
+The three tests against ALSA itself make their lookups as the system's
+alsa-lib has them made: on a held configuration with alsa-lib 1.1.2 or
+later, which the container has.
 
 CI runs them in the same container on every push, and once more under
 the address sanitizer, which stops a test at the first use of memory
