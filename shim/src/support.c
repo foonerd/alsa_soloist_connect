@@ -125,6 +125,7 @@ shim_scrub_cmdline_secrets(void)
     struct own_memory m;
     char *value;
     char *next;
+    char *joined;
     char *p;
     size_t n;
 
@@ -142,6 +143,11 @@ shim_scrub_cmdline_secrets(void)
             if (!value) {
                 if (next >= m.args_end)
                     break;
+                /* This one may be the value of another option and only look
+                 * like the one for the key, as a player named -k does. What
+                 * follows is then the option itself, and is looked at. */
+                if (gives_the_key(next, &joined))
+                    continue;
                 value = next;
                 next += strlen(next) + 1;
             }

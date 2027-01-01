@@ -150,6 +150,9 @@ main(int argc, char **argv)
         { "the last argument, without a key", { "-v", "--api-key" }, "-v|--api-key|" },
         { "no key", { "-n", "Kitchen", "--ws", "1" }, "-n|Kitchen|--ws|1|" },
         { "the value of another option", { "-nkitchen", "--audio-device", "plughw:k", "-zk" }, "-nkitchen|--audio-device|plughw:k|-zk|" },
+        { "a name like the option, before it", { "-n", "-k", "--api-key", KEY, "-v" }, "-n|-k|--api-key|" DECOY "|-v|" },
+        { "the option twice, the key after it", { "--api-key", "-k", KEY, "-v" }, "--api-key|-k|" DECOY "|-v|" },
+        { "a key that begins like the option", { "--api-key", "-k" KEY, "-v" }, "--api-key|-k" DECOY "|-v|" },
         { "a word of its own", { "api-key", "k", "-", "--" }, "api-key|k|-|--|" },
     };
     static char *const plain[] = { "SOME_OTHER_KEY=stays", NULL };
