@@ -752,6 +752,10 @@ cmake -S shim -B build && cmake --build build
 ls build/libpulse.so.0*
 ```
 
+It is compiled with `-O2` unless you ask for something else, by
+`CMAKE_BUILD_TYPE` or `CMAKE_C_FLAGS`, and another CMake project can take it
+in with `add_subdirectory(shim)`.
+
 A warning of your compiler does not stop the build. The project's own
 builds add `-DSHIM_WERROR=ON`, with which it does.
 

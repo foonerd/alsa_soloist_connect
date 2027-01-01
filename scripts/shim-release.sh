@@ -11,7 +11,7 @@
 # libpulse-<arch>.so.0, for a consumer that downloads one file by address and
 # digest. SHA256SUMS carries the digest of every asset.
 #
-# version  prints the shim version, CMake's VERSION in shim/CMakeLists.txt.
+# version  prints the shim version, the project's VERSION in shim/CMakeLists.txt.
 # archive  takes out/<arch>/ as docker/run-docker-shim.sh leaves it and writes
 #          the archive into dist/, and beside it the bare library,
 #          dist/libpulse-<arch>.so.0, the same bytes as the archive's
@@ -40,9 +40,9 @@ arch_ok() {
 
 version() {
   local v
-  v=$(sed -n 's/^[[:space:]]*VERSION[[:space:]]*\([0-9][0-9.]*\)[[:space:]]*$/\1/p' shim/CMakeLists.txt)
-  [ -n "$v" ] || die "shim/CMakeLists.txt has no VERSION line"
-  [ "$(printf '%s\n' "$v" | wc -l)" -eq 1 ] || die "shim/CMakeLists.txt has more than one VERSION line"
+  v=$(grep -oE '^project\(soloist_pulse_shim VERSION [0-9.]+ ' shim/CMakeLists.txt | cut -d' ' -f3) || true
+  [ -n "$v" ] || die "shim/CMakeLists.txt has no project(... VERSION ...) line"
+  [ "$(printf '%s\n' "$v" | wc -l)" -eq 1 ] || die "shim/CMakeLists.txt has more than one project(... VERSION ...) line"
   printf '%s\n' "$v"
 }
 

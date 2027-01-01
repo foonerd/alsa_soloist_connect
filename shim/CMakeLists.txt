@@ -1,11 +1,18 @@
 cmake_minimum_required(VERSION 3.13)
-project(soloist_pulse_shim C)
+project(soloist_pulse_shim VERSION 0.2.16 LANGUAGES C)
 
+# C99 with the compiler's extensions, which ALSA's headers need, whatever the
+# project this one is a part of has set.
 set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_EXTENSIONS ON)
 set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-add_compile_options(-Wall -Wextra -Wno-unused-parameter -O2)
+add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+# -O2 where nobody has asked for anything else.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_C_FLAGS MATCHES "(^| )-O")
+    add_compile_options(-O2)
+endif()
 # A compiler that is newer than the source, or a distribution's own flags, can
 # warn where the builder's compiler does not. That must not keep anyone from
 # the library, so a warning is an error only where the project builds it
@@ -50,7 +57,8 @@ if(NOT CMAKE_C_FLAGS MATCHES "-fsanitize=")
         int main(void) { return 0; }" SHIM_FORTIFIED_BY_DEFAULT)
     unset(CMAKE_REQUIRED_FLAGS)
     if(NOT SHIM_FORTIFIED_BY_DEFAULT AND NOT CMAKE_C_FLAGS MATCHES "_FORTIFY_SOURCE")
-        list(APPEND SHIM_HARDENING_COMPILE -D_FORTIFY_SOURCE=2)
+        # It needs optimisation, which a debug build is without.
+        list(APPEND SHIM_HARDENING_COMPILE $<$<NOT:$<CONFIG:Debug>>:-D_FORTIFY_SOURCE=2>)
     endif()
 endif()
 
@@ -66,8 +74,8 @@ add_library(pulse SHARED
 )
 
 target_include_directories(pulse PRIVATE
-    ${CMAKE_SOURCE_DIR}/include
-    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${ALSA_INCLUDE_DIRS}
 )
 
@@ -79,8 +87,9 @@ target_compile_options(pulse PRIVATE ${SHIM_HARDENING_COMPILE})
 set_target_properties(pulse PROPERTIES
     OUTPUT_NAME pulse
     SOVERSION 0
-    VERSION 0.2.16
-    LINK_FLAGS "-Wl,--version-script=${CMAKE_SOURCE_DIR}/pulse.sym -Wl,-z,nodelete ${SHIM_HARDENING_LINK}"
+    VERSION ${PROJECT_VERSION}
+    LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/pulse.sym
+    LINK_FLAGS "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/pulse.sym -Wl,-z,nodelete ${SHIM_HARDENING_LINK}"
 )
 
 install(TARGETS pulse LIBRARY DESTINATION lib)
