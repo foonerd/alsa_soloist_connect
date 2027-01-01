@@ -263,6 +263,9 @@ pa_stream *shim_context_find_stream(pa_context *c, uint32_t idx);
 void shim_stream_maybe_yield(pa_stream *s);
 void shim_stream_update_timing(pa_stream *s);
 void shim_stream_set_output(pa_stream *s, int enable);
+/* As the client's calls of the same name, for what the library holds. */
+void shim_stream_unref(pa_stream *s);
+void shim_context_unref(pa_context *c);
 void shim_stream_poll_error(pa_stream *s);
 void shim_stream_owed(pa_stream *s);
 pa_io_event *shim_io_new_pcm(pa_mainloop_api *a, snd_pcm_t *pcm,

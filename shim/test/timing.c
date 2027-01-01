@@ -4125,6 +4125,26 @@ let_go_in_call_cases(pa_context *context)
     pa_context *other;
     pa_stream *stream;
     pa_sample_spec spec = {PA_SAMPLE_S16LE, 44100, 2};
+    const char *said;
+
+    /* The diagnostics name the calls of the client. What the library holds
+     * and lets go of by itself is none. */
+    stream = ran_empty_stream(context, "let go in a call: nothing is let go of");
+    other = pa_context_new(context->api, "let go in a call");
+    said_begin();
+    pcm_avail = 1024;
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    pa_context_connect(other, NULL, PA_CONTEXT_NOFLAGS, NULL);
+    said = said_end();
+    check("let go in a call: the client let go of no stream", lines_with(said, "pa_stream_unref"), 0);
+    check("let go in a call: and of no context", lines_with(said, "pa_context_unref"), 0);
+    said_begin();
+    pa_context_unref(other);
+    said = said_end();
+    check("let go in a call: it lets go of one", lines_with(said, "pa_context_unref"), 1);
+    pa_stream_disconnect(stream);
+    pa_stream_unref(stream);
+    closes_done();
 
     stream = ran_empty_stream(context, "let go in a call: started");
     pa_stream_set_started_callback(stream, lets_go_of_it, NULL);
@@ -4760,7 +4780,8 @@ int main(int argc, char **argv)
     /* The library writes its lines only with this set, and reads it once,
      * at its first line. */
     if (argc == 2 && (strcmp(argv[1], "ran-empty") == 0 || strcmp(argv[1], "turned-off") == 0 ||
-                      strcmp(argv[1], "settings") == 0))
+                      strcmp(argv[1], "settings") == 0 ||
+                      strcmp(argv[1], "let-go-in-call") == 0))
         setenv("APULSE_DIAG", "1", 1);
     mainloop = pa_threaded_mainloop_new();
     context = pa_context_new(pa_threaded_mainloop_get_api(mainloop), "timing-test");

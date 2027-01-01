@@ -891,9 +891,9 @@ op_defer(pa_mainloop_api *a, pa_defer_event *e, void *userdata)
     if (op->run)
         op->run(op);
     if (s)
-        pa_stream_unref(s);
+        shim_stream_unref(s);
     if (c)
-        pa_context_unref(c);
+        shim_context_unref(c);
 }
 
 /*
@@ -912,9 +912,9 @@ op_never_ran(void *userdata)
     op->state = PA_OPERATION_CANCELLED;
     pa_operation_unref(op);
     if (s)
-        pa_stream_unref(s);
+        shim_stream_unref(s);
     if (c)
-        pa_context_unref(c);
+        shim_context_unref(c);
 }
 
 /*
@@ -948,9 +948,9 @@ shim_op_launch(pa_operation *op)
     if (shim_defer_held(op->api, op_defer, op, op_never_ran))
         return op;
     if (op->s)
-        pa_stream_unref(op->s);
+        shim_stream_unref(op->s);
     if (op->c)
-        pa_context_unref(op->c);
+        shim_context_unref(op->c);
     pa_operation_unref(op);
     pa_operation_unref(op);
     return NULL;

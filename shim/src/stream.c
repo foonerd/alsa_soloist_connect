@@ -603,7 +603,7 @@ io_cb(pa_mainloop_api *a, pa_io_event *e, int fd, pa_io_event_flags_t events,
     (void)fd;
     s->ref++;
     stream_feed(s, events);
-    pa_stream_unref(s);
+    shim_stream_unref(s);
 }
 
 /*
@@ -625,7 +625,7 @@ shim_stream_poll_error(pa_stream *s)
     s->ref++; /* as in io_cb */
     if (stream_prepare(s) < 0)
         stream_schedule_reopen(s);
-    pa_stream_unref(s);
+    shim_stream_unref(s);
 }
 
 /*
@@ -1895,7 +1895,7 @@ reopen_defer(pa_mainloop_api *a, pa_defer_event *e, void *userdata)
     s->reopen_due = 0;
     if (due && s->ref > 1 && s->state == PA_STREAM_READY)
         stream_reopen_pcm(s);
-    pa_stream_unref(s);
+    shim_stream_unref(s);
 }
 
 /*
@@ -1909,7 +1909,7 @@ reopen_never_ran(void *userdata)
 
     s->reopen_pending = 0;
     s->reopen_due = 0;
-    pa_stream_unref(s);
+    shim_stream_unref(s);
 }
 
 /*
@@ -2010,7 +2010,7 @@ first_write_defer(pa_mainloop_api *a, pa_defer_event *e, void *userdata)
     s->first_write_pending = 0;
     if (s->ref > 1)
         stream_first_write_now(s);
-    pa_stream_unref(s);
+    shim_stream_unref(s);
 }
 
 /* The loop was freed before it made the write: the stream is let go of. */
@@ -2020,7 +2020,7 @@ first_write_never_ran(void *userdata)
     pa_stream *s = userdata;
 
     s->first_write_pending = 0;
-    pa_stream_unref(s);
+    shim_stream_unref(s);
 }
 
 static void
@@ -2410,7 +2410,7 @@ pa_stream_connect_playback(pa_stream *s, const char *dev,
         s->ref++; /* the client may let go of it when it is told */
         stream_set_state(s, PA_STREAM_READY);
         shim_stream_schedule_acquire(s);
-        pa_stream_unref(s);
+        shim_stream_unref(s);
         return 0;
     }
     stream_set_state(s, PA_STREAM_READY);
@@ -2857,13 +2857,9 @@ pa_stream_write(pa_stream *s, const void *data, size_t nbytes,
     return 0;
 }
 
-SHIM_EXPORT
 void
-pa_stream_unref(pa_stream *s)
+shim_stream_unref(pa_stream *s)
 {
-    if (!s)
-        return;
-    shim_api_hot("pa_stream_unref");
     if (s->pcm && s->ref == 1)
         stream_release(s, 0);
     if (--s->ref > 0)
@@ -2874,8 +2870,18 @@ pa_stream_unref(pa_stream *s)
     stream_unwatch_yield(s);
     stream_cancel_underflow(s);
     shim_context_remove_stream(s->c, s);
-    pa_context_unref(s->c);
+    shim_context_unref(s->c);
     ring_free(s->rb);
     free(s->io_buf);
     free(s);
+}
+
+SHIM_EXPORT
+void
+pa_stream_unref(pa_stream *s)
+{
+    if (!s)
+        return;
+    shim_api_hot("pa_stream_unref");
+    shim_stream_unref(s);
 }

@@ -51,7 +51,7 @@ context_set_state(pa_context *c, pa_context_state_t st)
     c->state = st;
     if (c->state_cb)
         c->state_cb(c, c->state_cb_userdata);
-    pa_context_unref(c);
+    shim_context_unref(c);
 }
 
 SHIM_EXPORT
@@ -96,7 +96,7 @@ pa_context_connect(pa_context *c, const char *server, pa_context_flags_t flags,
         context_set_state(c, PA_CONTEXT_READY);
         shim_log("context ready\n");
     }
-    pa_context_unref(c);
+    shim_context_unref(c);
     return 0;
 }
 
@@ -119,12 +119,12 @@ pa_context_disconnect(pa_context *c)
         }
         s->ref++;
         pa_stream_disconnect(s);
-        pa_stream_unref(s);
+        shim_stream_unref(s);
         left--;
         i = 0;
     }
     context_set_state(c, PA_CONTEXT_TERMINATED);
-    pa_context_unref(c);
+    shim_context_unref(c);
 }
 
 SHIM_EXPORT
@@ -283,6 +283,16 @@ pa_context_set_sink_input_volume(pa_context *c, uint32_t idx,
     return shim_op_launch(op);
 }
 
+void
+shim_context_unref(pa_context *c)
+{
+    if (--c->ref > 0)
+        return;
+    free(c->name);
+    free(c->streams);
+    free(c);
+}
+
 SHIM_EXPORT
 void
 pa_context_unref(pa_context *c)
@@ -290,9 +300,5 @@ pa_context_unref(pa_context *c)
     if (!c)
         return;
     shim_api_hot("pa_context_unref");
-    if (--c->ref > 0)
-        return;
-    free(c->name);
-    free(c->streams);
-    free(c);
+    shim_context_unref(c);
 }
