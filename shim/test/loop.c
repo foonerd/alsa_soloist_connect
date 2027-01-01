@@ -8,9 +8,10 @@
  *                                 signal
  *   shim_loop_test stop-own       stopped by the thread that has the lock
  *   shim_loop_test unlock-other   a thread without the lock gives it back
+ *   shim_loop_test signal-all     one signal while two threads wait
  *
- * The first two hold on a PulseAudio library as well, and are right there.
- * The last two are calls it does not allow.
+ * All but stop-own and unlock-other, which are calls a PulseAudio library
+ * does not allow, give the same answers with such a library.
  */
 #include <pulse/pulseaudio.h>
 
@@ -202,6 +203,26 @@ unlock_other(void)
     check("and after the stop", lock_is_free(), 1);
 }
 
+/* One signal is for every thread that waits. */
+static void
+signal_all(void)
+{
+    run(waits_for_a_signal);
+    check("the first thread is on its way", given(&began), 1);
+    run(waits_for_a_signal);
+    check("the second thread is on its way", given(&began), 1);
+    /* Both wait once the lock can be had after the second has had it. */
+    pa_threaded_mainloop_lock(loop);
+    sem_post(&may_end);
+    sem_post(&may_end);
+    pa_threaded_mainloop_signal(loop, 0);
+    pa_threaded_mainloop_unlock(loop);
+    check("one thread goes on", given(&ended), 1);
+    check("and so does the other", given(&ended), 1);
+    pa_threaded_mainloop_stop(loop);
+    check("the lock can be had after the stop", lock_is_free(), 1);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -213,6 +234,7 @@ main(int argc, char **argv)
         { "stop-waited", stop_waited },
         { "stop-own", stop_own },
         { "unlock-other", unlock_other },
+        { "signal-all", signal_all },
     };
     size_t i;
 

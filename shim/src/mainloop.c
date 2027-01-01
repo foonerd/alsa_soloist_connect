@@ -638,7 +638,7 @@ pa_threaded_mainloop_signal(pa_threaded_mainloop *tm, int wait_for_accept)
     shim_api_hot("pa_threaded_mainloop_signal");
     (void)wait_for_accept;
     if (tm)
-        pthread_cond_signal(&tm->cond);
+        pthread_cond_broadcast(&tm->cond);
 }
 
 SHIM_EXPORT
