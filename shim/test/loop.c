@@ -392,15 +392,14 @@ timer_follows(pa_mainloop_api *api, pa_time_event *event, const struct timeval *
         api->time_new(api, &past, timer_follows, userdata);
 }
 
-/* How often the timer fires in this time. */
+/* How often the timer has fired when this time has passed. The count begins
+ * where the timer is set, with the lock that is held there: this thread may
+ * come late. */
 static int
 fires_within(long ms)
 {
     int count;
 
-    pa_threaded_mainloop_lock(loop);
-    fired = 0;
-    pa_threaded_mainloop_unlock(loop);
     sleep_ms(ms);
     pa_threaded_mainloop_lock(loop);
     count = fired;
@@ -423,12 +422,14 @@ timer_once(void)
     int64_t from;
 
     pa_threaded_mainloop_lock(loop);
+    fired = 0;
     when = in_ms(50);
     event = api->time_new(api, &when, timer_due, NULL);
     pa_threaded_mainloop_unlock(loop);
     check("a timer that is not freed fires once", fires_within(400), 1);
 
     pa_threaded_mainloop_lock(loop);
+    fired = 0;
     fires_more = 4;
     when = in_ms(20);
     api->time_restart(event, &when);
@@ -448,6 +449,7 @@ timer_once(void)
     sleep_ms(1100);
 
     pa_threaded_mainloop_lock(loop);
+    fired = 0;
     when = in_ms(50);
     api->time_restart(event, &when);
     api->time_restart(event, NULL);
@@ -455,11 +457,13 @@ timer_once(void)
     check("set to no time, it does not fire", fires_within(200), 0);
 
     pa_threaded_mainloop_lock(loop);
+    fired = 0;
     api->time_free(event);
     event = api->time_new(api, NULL, timer_due, NULL);
     pa_threaded_mainloop_unlock(loop);
     check("made without a time, it does not fire", fires_within(200), 0);
     pa_threaded_mainloop_lock(loop);
+    fired = 0;
     when = in_ms(20);
     api->time_restart(event, &when);
     pa_threaded_mainloop_unlock(loop);
