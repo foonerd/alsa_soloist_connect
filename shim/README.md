@@ -1,4 +1,4 @@
-# Soloist ALSA shim 0.2.15
+# Soloist ALSA shim 0.2.16
 
 One `libpulse.so.0` that lets Spotify Soloist play through ALSA, with no
 PulseAudio and no PipeWire on the system.
@@ -75,10 +75,10 @@ Download, verify, unpack:
 
 ```sh
 cd ~
-curl -LO https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v0.2.15/soloist-shim-0.2.15-arm64.tar.gz
-curl -LO https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v0.2.15/SHA256SUMS
+curl -LO https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v0.2.16/soloist-shim-0.2.16-arm64.tar.gz
+curl -LO https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v0.2.16/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
-mkdir -p ~/soloist-shim && tar -C ~/soloist-shim -xzf soloist-shim-0.2.15-arm64.tar.gz
+mkdir -p ~/soloist-shim && tar -C ~/soloist-shim -xzf soloist-shim-0.2.16-arm64.tar.gz
 ls ~/soloist-shim
 # LICENSE  SOURCE_REVISION  libpulse.so.0
 ```
