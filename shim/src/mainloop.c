@@ -482,9 +482,9 @@ mainloop_thread(void *arg)
 {
     pa_threaded_mainloop *tm = arg;
 
+    pthread_mutex_lock(&tm->lock);
     tm->m->thread = pthread_self();
     tm->m->have_thread = 1;
-    pthread_mutex_lock(&tm->lock);
     while (!tm->m->quit)
         mainloop_iterate(tm->m, 1);
     pthread_mutex_unlock(&tm->lock);
@@ -546,10 +546,6 @@ pa_threaded_mainloop_free(pa_threaded_mainloop *tm)
     shim_api("pa_threaded_mainloop_free");
     if (tm->running)
         pa_threaded_mainloop_stop(tm);
-    if (tm->abandoned) {
-        free(tm);
-        return;
-    }
     m = tm->m;
     /*
      * An operation this loop never ran lets go of what it holds. That may
@@ -672,23 +668,47 @@ pa_threaded_mainloop_start(pa_threaded_mainloop *tm)
     return 0;
 }
 
+/*
+ * Waits for the loop's thread to end, however long that takes. What the
+ * client does after the stop, it does with the loop gone: it frees the loop,
+ * and uses its streams without the lock. A thread that was given up while it
+ * still ran would go on with both. The library itself does not hold the loop
+ * up, an open that takes long included; the client can, as with a PulseAudio
+ * library, by keeping the lock or by not returning from a callback. A wait
+ * of more than two seconds is said.
+ */
+static void
+join_loop(pa_threaded_mainloop *tm)
+{
+    struct timespec until;
+
+    if (clock_gettime(CLOCK_REALTIME, &until) == 0) {
+        until.tv_sec += 2;
+        if (pthread_timedjoin_np(tm->thread, NULL, &until) == 0)
+            return;
+        shim_log("mainloop stop: the loop has not ended after 2 s, waiting for it\n");
+    }
+    pthread_join(tm->thread, NULL);
+}
+
 SHIM_EXPORT
 void
 pa_threaded_mainloop_stop(pa_threaded_mainloop *tm)
 {
     int held;
     int i;
+    int own;
 
     if (!tm || !tm->running)
         return;
     shim_log("mainloop stop\n");
-    if (tm->m->have_thread && pthread_equal(pthread_self(), tm->m->thread)) {
-        tm->m->quit = 1;
-        shim_wakeup(tm->m);
-        return;
-    }
+    pthread_mutex_lock(&tm->lock);
+    own = tm->m->have_thread && pthread_equal(pthread_self(), tm->m->thread);
     tm->m->quit = 1;
+    pthread_mutex_unlock(&tm->lock);
     shim_wakeup(tm->m);
+    if (own)
+        return;
     /*
      * The loop needs the lock to end. What the caller has of it is let go
      * of meanwhile; what another thread has is that thread's, and the loop
@@ -697,20 +717,7 @@ pa_threaded_mainloop_stop(pa_threaded_mainloop *tm)
     held = held_by_caller(tm);
     for (i = 0; i < held; i++)
         pa_threaded_mainloop_unlock(tm);
-    {
-        struct timespec ts;
-        int jr;
-
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_sec += 2;
-        jr = pthread_timedjoin_np(tm->thread, NULL, &ts);
-        if (jr != 0) {
-            shim_log("mainloop join timed out (%d), abandoning thread\n", jr);
-            tm->abandoned = 1;
-            tm->running = 0;
-            return;
-        }
-    }
+    join_loop(tm);
     tm->running = 0;
     tm->m->have_thread = 0;
     for (i = 0; i < held; i++)

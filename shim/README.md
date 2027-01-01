@@ -460,6 +460,7 @@ Every line the library can print:
 | `stream disconnect` | Soloist closed the stream |
 | `pa_NAME` | a Pulse call Soloist made; the frequent ones log eight times, then `(further calls not logged)` |
 | `mainloop stop` | shutdown |
+| `mainloop stop: the loop has not ended after 2 s, waiting for it` | Soloist ends its audio while another of its threads keeps the library's lock or a callback of its own does not return; the stop returns when that is over |
 
 Soloist's own lines worth knowing, with `-v`: `eof at` and `written eos
 to driver` at the end of a track, `is buffering` and `Starting playback`
@@ -750,7 +751,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Twenty-seven tests. Nineteen use controlled ALSA responses without opening
+Twenty-eight tests. Nineteen use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -927,9 +928,9 @@ file is gone; a card that is found held at the end of such an open is waited
 for as any other; and without a thread to be had the open is made in the
 call.
 
-Five use the built library and only the calls a client makes, each in a
+Six use the built library and only the calls a client makes, each in a
 process of its own: the threaded loop is stopped while another thread has
-the lock, which the stop waits for; while another thread waits for a
+the lock, which the stop waits for, also for longer than 2 s; while another thread waits for a
 signal, which goes on when it is signalled; and by the thread that has the
 lock itself, twice, which has it twice after the stop; a thread that does
 not have the lock gives it back, which changes nothing; and one signal is

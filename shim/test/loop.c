@@ -9,6 +9,8 @@
  *   shim_loop_test stop-own       stopped by the thread that has the lock
  *   shim_loop_test unlock-other   a thread without the lock gives it back
  *   shim_loop_test signal-all     one signal while two threads wait
+ *   shim_loop_test stop-long      stopped while another thread has the lock
+ *                                 for long
  *
  * All but stop-own and unlock-other, which are calls a PulseAudio library
  * does not allow, give the same answers with such a library.
@@ -71,6 +73,7 @@ static pa_threaded_mainloop *loop;
 static sem_t began;
 static sem_t ended;
 static sem_t may_end;
+static long hold_ms = 300;
 static int64_t let_go_at;
 
 static pthread_t
@@ -108,7 +111,7 @@ holds_for_a_while(void *unused)
 {
     pa_threaded_mainloop_lock(loop);
     sem_post(&began);
-    sleep_ms(300);
+    sleep_ms(hold_ms);
     let_go_at = now_ms();
     pa_threaded_mainloop_unlock(loop);
     return NULL;
@@ -129,6 +132,23 @@ stop_held(void)
     check("the stop returned when the other thread let go of the lock",
           let_go_at != 0 && after >= let_go_at && after - let_go_at < 500, 1);
     check("the stop did not run into its limit of 2 s", after - before < 1500, 1);
+    check("the lock can be had after the stop", lock_is_free(), 1);
+}
+
+/* However long that takes: a loop that has not ended is not given up. What
+ * the client does after the stop, it does with the loop gone. */
+static void
+stop_long(void)
+{
+    int64_t after;
+
+    hold_ms = 2600;
+    run(holds_for_a_while);
+    check("the other thread has the lock", given(&began), 1);
+    pa_threaded_mainloop_stop(loop);
+    after = now_ms();
+    check("the stop returned after the other thread let go of the lock",
+          let_go_at != 0 && after >= let_go_at, 1);
     check("the lock can be had after the stop", lock_is_free(), 1);
 }
 
@@ -235,6 +255,7 @@ main(int argc, char **argv)
         { "stop-own", stop_own },
         { "unlock-other", unlock_other },
         { "signal-all", signal_all },
+        { "stop-long", stop_long },
     };
     size_t i;
 

@@ -81,7 +81,6 @@ struct pa_threaded_mainloop {
     int running;
     /* The client's locks of the thread that has the lock. Only it may look. */
     int held;
-    int abandoned;
 };
 
 struct pa_proplist {
