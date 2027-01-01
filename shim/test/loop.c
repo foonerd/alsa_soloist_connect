@@ -1,0 +1,243 @@
+/*
+ * The threaded loop as a client sees it: only the calls a client makes, on
+ * the built library and not on its sources. Each case has a process of its
+ * own, since a loop that goes wrong here can keep a thread for good.
+ *
+ *   shim_loop_test stop-held      stopped while another thread has the lock
+ *   shim_loop_test stop-waited    stopped while another thread waits for a
+ *                                 signal
+ *   shim_loop_test stop-own       stopped by the thread that has the lock
+ *   shim_loop_test unlock-other   a thread without the lock gives it back
+ *
+ * The first two hold on a PulseAudio library as well, and are right there.
+ * The last two are calls it does not allow.
+ */
+#include <pulse/pulseaudio.h>
+
+#include <inttypes.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static unsigned checks;
+static unsigned failures;
+
+static void
+check(const char *name, int64_t actual, int64_t expected)
+{
+    checks++;
+    if (actual == expected)
+        return;
+    failures++;
+    fprintf(stderr, "FAIL %s: got %" PRId64 ", expected %" PRId64 "\n", name,
+            actual, expected);
+}
+
+static int64_t
+now_ms(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void
+sleep_ms(long ms)
+{
+    struct timespec ts = { ms / 1000, (ms % 1000) * 1000000 };
+
+    while (nanosleep(&ts, &ts) != 0) {
+    }
+}
+
+/* Whether the semaphore is given within a second. */
+static int
+given(sem_t *sem)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += 1;
+    return sem_timedwait(sem, &ts) == 0;
+}
+
+static pa_threaded_mainloop *loop;
+static sem_t began;
+static sem_t ended;
+static sem_t may_end;
+static int64_t let_go_at;
+
+static pthread_t
+run(void *(*body)(void *))
+{
+    pthread_t thread;
+
+    if (pthread_create(&thread, NULL, body, NULL) != 0) {
+        fprintf(stderr, "no thread for the test\n");
+        exit(2);
+    }
+    pthread_detach(thread);
+    return thread;
+}
+
+static void *
+takes_the_lock(void *unused)
+{
+    pa_threaded_mainloop_lock(loop);
+    pa_threaded_mainloop_unlock(loop);
+    sem_post(&ended);
+    return NULL;
+}
+
+/* Whether a thread that wants the lock gets it. */
+static int
+lock_is_free(void)
+{
+    run(takes_the_lock);
+    return given(&ended);
+}
+
+static void *
+holds_for_a_while(void *unused)
+{
+    pa_threaded_mainloop_lock(loop);
+    sem_post(&began);
+    sleep_ms(300);
+    let_go_at = now_ms();
+    pa_threaded_mainloop_unlock(loop);
+    return NULL;
+}
+
+/* The stop waits for the thread that has the lock, and takes nothing of it. */
+static void
+stop_held(void)
+{
+    int64_t before;
+    int64_t after;
+
+    run(holds_for_a_while);
+    check("the other thread has the lock", given(&began), 1);
+    before = now_ms();
+    pa_threaded_mainloop_stop(loop);
+    after = now_ms();
+    check("the stop returned when the other thread let go of the lock",
+          let_go_at != 0 && after >= let_go_at && after - let_go_at < 500, 1);
+    check("the stop did not run into its limit of 2 s", after - before < 1500, 1);
+    check("the lock can be had after the stop", lock_is_free(), 1);
+}
+
+static void *
+waits_for_a_signal(void *unused)
+{
+    pa_threaded_mainloop_lock(loop);
+    sem_post(&began);
+    while (sem_trywait(&may_end) != 0)
+        pa_threaded_mainloop_wait(loop);
+    pa_threaded_mainloop_unlock(loop);
+    sem_post(&ended);
+    return NULL;
+}
+
+/* A thread that waits for a signal does not have the lock meanwhile. */
+static void
+stop_waited(void)
+{
+    int64_t before;
+
+    run(waits_for_a_signal);
+    check("the other thread is on its way", given(&began), 1);
+    /* It lets go of the lock in its wait and not before. */
+    pa_threaded_mainloop_lock(loop);
+    pa_threaded_mainloop_unlock(loop);
+    before = now_ms();
+    pa_threaded_mainloop_stop(loop);
+    check("the stop returned at once", now_ms() - before < 1000, 1);
+    check("the stopping thread does not have the lock", lock_is_free(), 1);
+    pa_threaded_mainloop_lock(loop);
+    sem_post(&may_end);
+    pa_threaded_mainloop_signal(loop, 0);
+    pa_threaded_mainloop_unlock(loop);
+    check("the thread that waited goes on", given(&ended), 1);
+    check("the lock can be had after that", lock_is_free(), 1);
+}
+
+/* The stop lets the loop end, and gives its caller the lock back as it was. */
+static void
+stop_own(void)
+{
+    int64_t before;
+
+    pa_threaded_mainloop_lock(loop);
+    pa_threaded_mainloop_lock(loop);
+    before = now_ms();
+    pa_threaded_mainloop_stop(loop);
+    check("the stop returned at once", now_ms() - before < 1000, 1);
+    run(takes_the_lock);
+    sleep_ms(100);
+    check("the caller has the lock after the stop", sem_trywait(&ended) != 0, 1);
+    pa_threaded_mainloop_unlock(loop);
+    sleep_ms(100);
+    check("and has it twice, as before", sem_trywait(&ended) != 0, 1);
+    pa_threaded_mainloop_unlock(loop);
+    check("the lock can be had when the caller has let go", given(&ended), 1);
+}
+
+/* Only the thread that has the lock can give it back. */
+static void
+unlock_other(void)
+{
+    run(holds_for_a_while);
+    check("the other thread has the lock", given(&began), 1);
+    pa_threaded_mainloop_unlock(loop);
+    run(takes_the_lock);
+    sleep_ms(100);
+    check("the lock is still the other thread's", sem_trywait(&ended) != 0, 1);
+    check("the lock can be had when that thread has let go", given(&ended), 1);
+    pa_threaded_mainloop_stop(loop);
+    check("and after the stop", lock_is_free(), 1);
+}
+
+int
+main(int argc, char **argv)
+{
+    static const struct {
+        const char *name;
+        void (*run)(void);
+    } cases[] = {
+        { "stop-held", stop_held },
+        { "stop-waited", stop_waited },
+        { "stop-own", stop_own },
+        { "unlock-other", unlock_other },
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        if (argc == 2 && strcmp(argv[1], cases[i].name) == 0)
+            break;
+    }
+    if (i == sizeof(cases) / sizeof(cases[0])) {
+        fprintf(stderr, "usage: %s CASE\n", argv[0]);
+        return 2;
+    }
+    sem_init(&began, 0, 0);
+    sem_init(&ended, 0, 0);
+    sem_init(&may_end, 0, 0);
+    loop = pa_threaded_mainloop_new();
+    if (!loop || pa_threaded_mainloop_start(loop) < 0) {
+        fprintf(stderr, "no loop\n");
+        return 2;
+    }
+    cases[i].run();
+    printf("%s: %u checks, %u failed\n", argv[1], checks, failures);
+    fflush(stdout);
+    /* After a failure a thread may still wait for the lock: no clean-up. */
+    if (failures)
+        _Exit(1);
+    pa_threaded_mainloop_free(loop);
+    return 0;
+}

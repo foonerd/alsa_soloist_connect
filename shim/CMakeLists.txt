@@ -125,6 +125,19 @@ if(BUILD_TESTING)
     add_test(NAME open-failing-hook COMMAND shim_open_test $<TARGET_FILE:shim_test_pcm_fixed> failing-hook)
     set_tests_properties(open-held-device open-failing-hook PROPERTIES TIMEOUT 30)
 
+    # The threaded loop as a client sees it, on the built library.
+    add_executable(shim_loop_test test/loop.c)
+    target_include_directories(shim_loop_test PRIVATE include)
+    target_link_libraries(shim_loop_test PRIVATE pulse pthread)
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_C_FLAGS MATCHES "-fsanitize=[^ ]*address")
+        target_compile_options(shim_loop_test PRIVATE -fno-pie)
+        set_property(TARGET shim_loop_test APPEND_STRING PROPERTY LINK_FLAGS " -no-pie")
+    endif()
+    foreach(loop_case stop-held stop-waited stop-own unlock-other)
+        add_test(NAME loop-${loop_case} COMMAND shim_loop_test ${loop_case})
+        set_tests_properties(loop-${loop_case} PROPERTIES TIMEOUT 30)
+    endforeach()
+
     # The tests read what each timer of the library was set for
     # (test/timer_note.h).
     foreach(test_target shim_timing_test shim_timing_test_old_alsa shim_open_test)
@@ -135,7 +148,7 @@ if(BUILD_TESTING)
     # fortifies by default compiles them (Ubuntu does), so a result that
     # must be used and is not fails the build of the tests on every system.
     if(NOT CMAKE_C_FLAGS MATCHES "-fsanitize=")
-        foreach(test_target shim_timing_test shim_timing_test_old_alsa shim_open_test)
+        foreach(test_target shim_timing_test shim_timing_test_old_alsa shim_open_test shim_loop_test)
             target_compile_options(${test_target} PRIVATE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2)
         endforeach()
     endif()

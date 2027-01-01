@@ -598,17 +598,36 @@ pa_threaded_mainloop_lock(pa_threaded_mainloop *tm)
         return;
     shim_api_hot("pa_threaded_mainloop_lock");
     pthread_mutex_lock(&tm->lock);
-    tm->lock_depth++;
+    tm->held++;
+}
+
+/*
+ * How often the calling thread has locked the loop and not yet unlocked it.
+ * The thread that has the lock can always take it once more, and while
+ * another has it nobody else can, so what is counted is read by the thread
+ * it is counted for. The loop's own thread has the lock while it calls the
+ * client, by no call of the client's: that is none.
+ */
+static int
+held_by_caller(pa_threaded_mainloop *tm)
+{
+    int held;
+
+    if (pthread_mutex_trylock(&tm->lock) != 0)
+        return 0;
+    held = tm->held;
+    pthread_mutex_unlock(&tm->lock);
+    return held;
 }
 
 SHIM_EXPORT
 void
 pa_threaded_mainloop_unlock(pa_threaded_mainloop *tm)
 {
-    if (!tm || tm->lock_depth <= 0)
+    if (!tm || held_by_caller(tm) == 0)
         return;
     shim_api_hot("pa_threaded_mainloop_unlock");
-    tm->lock_depth--;
+    tm->held--;
     pthread_mutex_unlock(&tm->lock);
 }
 
@@ -626,9 +645,18 @@ SHIM_EXPORT
 void
 pa_threaded_mainloop_wait(pa_threaded_mainloop *tm)
 {
+    int held;
+
     shim_api_hot("pa_threaded_mainloop_wait");
-    if (tm)
-        pthread_cond_wait(&tm->cond, &tm->lock);
+    if (!tm)
+        return;
+    /* While it waits the lock is another's, and so is the count. */
+    held = held_by_caller(tm);
+    if (held > 0)
+        tm->held = 0;
+    pthread_cond_wait(&tm->cond, &tm->lock);
+    if (held > 0)
+        tm->held = held;
 }
 
 SHIM_EXPORT
@@ -648,7 +676,8 @@ SHIM_EXPORT
 void
 pa_threaded_mainloop_stop(pa_threaded_mainloop *tm)
 {
-    int depth;
+    int held;
+    int i;
 
     if (!tm || !tm->running)
         return;
@@ -660,8 +689,13 @@ pa_threaded_mainloop_stop(pa_threaded_mainloop *tm)
     }
     tm->m->quit = 1;
     shim_wakeup(tm->m);
-    depth = tm->lock_depth;
-    while (tm->lock_depth > 0)
+    /*
+     * The loop needs the lock to end. What the caller has of it is let go
+     * of meanwhile; what another thread has is that thread's, and the loop
+     * ends when it lets go.
+     */
+    held = held_by_caller(tm);
+    for (i = 0; i < held; i++)
         pa_threaded_mainloop_unlock(tm);
     {
         struct timespec ts;
@@ -679,7 +713,7 @@ pa_threaded_mainloop_stop(pa_threaded_mainloop *tm)
     }
     tm->running = 0;
     tm->m->have_thread = 0;
-    while (tm->lock_depth < depth)
+    for (i = 0; i < held; i++)
         pa_threaded_mainloop_lock(tm);
 }
 

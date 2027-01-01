@@ -748,7 +748,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Twenty-one tests. Nineteen use controlled ALSA responses without opening
+Twenty-five tests. Nineteen use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -905,12 +905,20 @@ order, each with what it asked for: it plays, polled for room and again
 after it was polled for nothing, and when its second descriptor hangs up
 it is found dead and opened again as the device with one is.
 
-The last is a process of its own, because it is about the first
+Another is a process of its own, because it is about the first
 lookup a process makes in ALSA's configuration. The configuration has a
 hook whose module cannot be loaded, as PulseAudio's cannot in Soloist's
 process where its ALSA plug-ins are installed. The first open of the
 process succeeds, what ALSA said of the hook is written once, and the
 next open says nothing of it.
+
+Four use the built library and only the calls a client makes, each in a
+process of its own: the threaded loop is stopped while another thread has
+the lock, which the stop waits for; while another thread waits for a
+signal, which goes on when it is signalled; and by the thread that has the
+lock itself, twice, which has it twice after the stop; and a thread that
+does not have the lock gives it back, which changes nothing. Each time the
+lock can be had by another thread afterwards.
 
 These two make their lookups as the system's alsa-lib has them made: on
 a held configuration with alsa-lib 1.1.2 or later, which the container

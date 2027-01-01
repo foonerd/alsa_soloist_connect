@@ -79,7 +79,8 @@ struct pa_threaded_mainloop {
     pthread_cond_t cond;
     pthread_t thread;
     int running;
-    int lock_depth;
+    /* The client's locks of the thread that has the lock. Only it may look. */
+    int held;
     int abandoned;
 };
 
