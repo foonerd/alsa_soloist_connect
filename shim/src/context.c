@@ -106,9 +106,8 @@ SHIM_EXPORT
 int
 pa_context_errno(pa_context *c)
 {
-    (void)c;
     shim_api_hot("pa_context_errno");
-    return 0;
+    return c ? c->error : PA_OK;
 }
 
 SHIM_EXPORT

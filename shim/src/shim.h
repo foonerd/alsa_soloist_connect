@@ -110,6 +110,7 @@ struct pa_operation {
 struct pa_context {
     int ref;
     pa_context_state_t state;
+    int error; /* why the last stream was refused, for pa_context_errno */
     pa_mainloop_api *api;
     char *name;
     pa_context_notify_cb_t state_cb;

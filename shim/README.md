@@ -447,6 +447,7 @@ Every line the library can print:
 | `pcm open DEV given up, the card is asked back` | the hand-over file appeared before such an open had come back; the device is closed as it comes, and opened again when the file is gone and Soloist plays |
 | `pcm open DEV failed: Device or resource busy holder=NAME` | still busy after seven retries; retrying every 800 ms |
 | `pcm open DEV failed: ERR (ALSA: TEXT)` | ALSA did not open the device string; `ERR` is its error and `TEXT` the first thing ALSA said about it, when it said anything; written once for as long as the error is the same; the library keeps retrying |
+| `stream refused: it cannot be carried (rate=R channels=C client_fmt=F)` | the program asked for a stream in a sample format, or with a rate or a channel count, that the library does not carry; it gets no stream. Soloist's own is never refused |
 | `pcm open DEV failed: WHAT (rate=R channels=C client_fmt=F)` | the device was opened and refused what Soloist plays, which is in the brackets; `WHAT` is the part refused: `the sample format is refused`, `the rate is refused`, `the channels are refused`, `no period is accepted`, `no buffer is accepted`, `the parameters are refused`, `the device is not prepared`, or `out of memory`; written once until the device has been open again; the library keeps retrying |
 | `pcm rate R refused (near=N)` | the card does not do rate `R`; use `plughw` or `plug`; written once, as the line above |
 | `cork 1 pcm=1` / `cork 0 pcm=1` | pause / play; `pcm=1` means the card is open |
@@ -757,7 +758,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Thirty-five tests. Twenty-two use controlled ALSA responses without opening
+Thirty-six tests. Twenty-three use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -779,6 +780,7 @@ an audio device:
   dry by the question holds nothing and a running one that does not say
   is taken to hold nothing);
 - timing precision;
+- the formats a stream is made in, and the ones it is refused in;
 - drain and recovery (a device that ran dry and is then paused has all
   it was given counted, as when it is recovered first; a recovery under
   a pause adds nothing);
@@ -991,6 +993,11 @@ where each rule was learned; the rule holds everywhere.
   never `set_rate_near` onto 48 k / 88.2 k. I/O is capped at two
   periods so switcher `avail` is not treated as the DAC. Packed
   S24_3LE is never the client format. Bit-perfect is not possible.
+- A stream is carried in 32-bit float and in 16-, 24-in-32- and 32-bit
+  integers, little endian, and in 16-bit integers and 32-bit float, big
+  endian. `pa_stream_new` refuses every other format: opened as
+  something else it would play as noise. Soloist asks for 32-bit float,
+  little endian.
 - Played time is `write_index` minus ring fill minus `snd_pcm_delay` on
   the PCM we opened. `/proc/asound` is not scanned for some other card.
 - Played, frozen and held positions are counted in client bytes. Timing

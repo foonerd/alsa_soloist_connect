@@ -155,6 +155,8 @@ adjust_attr(pa_stream *s, const pa_buffer_attr *in)
     }
 }
 
+/* The formats a stream is carried in: each is opened as the one of ALSA that
+ * is the same, sample for sample. */
 static snd_pcm_format_t
 client_format(pa_sample_format_t f)
 {
@@ -172,7 +174,7 @@ client_format(pa_sample_format_t f)
     case PA_SAMPLE_S24_32LE:
         return SND_PCM_FORMAT_S24_LE;
     default:
-        return SND_PCM_FORMAT_FLOAT_LE;
+        return SND_PCM_FORMAT_UNKNOWN;
     }
 }
 
@@ -2122,11 +2124,24 @@ pa_stream *
 pa_stream_new(pa_context *c, const char *name, const pa_sample_spec *ss,
               const pa_channel_map *map)
 {
+    int err = PA_OK;
+
     (void)name;
     (void)map;
     shim_api("pa_stream_new");
-    if (!c || !ss)
+    if (!c)
         return NULL;
+    if (!ss || !ss->rate || !ss->channels || (unsigned)ss->format >= PA_SAMPLE_MAX)
+        err = PA_ERR_INVALID;
+    else if (client_format(ss->format) == SND_PCM_FORMAT_UNKNOWN)
+        err = PA_ERR_NOTSUPPORTED;
+    if (err != PA_OK) {
+        c->error = err;
+        shim_log("stream refused: it cannot be carried (rate=%u channels=%u client_fmt=%d)\n",
+                 ss ? ss->rate : 0, ss ? (unsigned)ss->channels : 0,
+                 ss ? (int)ss->format : PA_SAMPLE_INVALID);
+        return NULL;
+    }
     return stream_alloc(c, ss);
 }
 

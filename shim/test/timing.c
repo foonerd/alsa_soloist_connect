@@ -347,9 +347,7 @@ completion_cases(pa_context *context)
 {
     static const pa_sample_format_t formats[] = {
         PA_SAMPLE_S16LE, PA_SAMPLE_S16BE, PA_SAMPLE_FLOAT32LE,
-        PA_SAMPLE_FLOAT32BE, PA_SAMPLE_S32LE, PA_SAMPLE_S32BE,
-        PA_SAMPLE_S24LE, PA_SAMPLE_S24BE, PA_SAMPLE_S24_32LE,
-        PA_SAMPLE_S24_32BE};
+        PA_SAMPLE_FLOAT32BE, PA_SAMPLE_S32LE, PA_SAMPLE_S24_32LE};
     static const unsigned rates[] = {8000, 22050, 44100, 48000, 88200, 96000, 192000};
     static const unsigned channels[] = {1, 2, 6};
     size_t format_index, rate_index, channel_index;
@@ -3908,6 +3906,49 @@ let_go_by_two_cases(pa_context *context)
         pa_operation_unref(operation);
 }
 
+/*
+ * A stream is made in a format the card can be opened in, sample for sample,
+ * and in no other: the buffer the device is fed from is measured in the
+ * client's frames and filled in the device's.
+ */
+static void
+formats_cases(pa_context *context)
+{
+    static const pa_sample_format_t carried[] = {
+        PA_SAMPLE_S16LE, PA_SAMPLE_S16BE, PA_SAMPLE_FLOAT32LE,
+        PA_SAMPLE_FLOAT32BE, PA_SAMPLE_S32LE, PA_SAMPLE_S24_32LE};
+    int format;
+    char name[80];
+
+    for (format = -1; format <= PA_SAMPLE_MAX; format++)
+    {
+        pa_sample_spec spec = {(pa_sample_format_t)format, 44100, 2};
+        pa_stream *stream = pa_stream_new(context, "formats", &spec, NULL);
+        int expected = 0;
+        size_t k;
+
+        for (k = 0; k < sizeof(carried) / sizeof(carried[0]); k++)
+            expected |= carried[k] == (pa_sample_format_t)format;
+        snprintf(name, sizeof(name), "formats: a stream in format %d", format);
+        check(name, stream != NULL, expected);
+        snprintf(name, sizeof(name), "formats: what the context says of format %d", format);
+        if (!expected)
+            check(name, pa_context_errno(context),
+                  format < 0 || format == PA_SAMPLE_MAX ? PA_ERR_INVALID : PA_ERR_NOTSUPPORTED);
+        if (!stream)
+            continue;
+        snprintf(name, sizeof(name), "formats: a frame of the device in format %d", format);
+        check(name, stream->alsa_fs, shim_frame_size(&spec));
+        pa_stream_unref(stream);
+    }
+    {
+        pa_sample_spec spec = {PA_SAMPLE_FLOAT32LE, 0, 2};
+
+        check("formats: a stream without a rate", pa_stream_new(context, "formats", &spec, NULL) != NULL, 0);
+        check("formats: what the context says of it", pa_context_errno(context), PA_ERR_INVALID);
+    }
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -3959,6 +4000,8 @@ int main(int argc, char **argv)
         given_up_cases(mainloop, context);
     else if (argc == 2 && strcmp(argv[1], "let-go-by-two") == 0)
         let_go_by_two_cases(context);
+    else if (argc == 2 && strcmp(argv[1], "formats") == 0)
+        formats_cases(context);
     else
         return 2;
     pa_context_unref(context);
