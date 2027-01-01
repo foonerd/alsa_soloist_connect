@@ -22,7 +22,7 @@ if [ -z "${SHIM_REF:-}" ]; then
 fi
 
 rm -rf /build/shim-build
-cmake -S "$SOURCE_DIR" -B /build/shim-build
+cmake -S "$SOURCE_DIR" -B /build/shim-build -DSHIM_WERROR=ON
 cmake --build /build/shim-build -j"$(nproc)"
 
 SO="$(find /build/shim-build -name 'libpulse.so.0*' -type f | head -n 1)"

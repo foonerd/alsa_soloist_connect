@@ -5,7 +5,15 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-add_compile_options(-Wall -Wextra -Werror -Wno-unused-parameter -O2)
+add_compile_options(-Wall -Wextra -Wno-unused-parameter -O2)
+# A compiler that is newer than the source, or a distribution's own flags, can
+# warn where the builder's compiler does not. That must not keep anyone from
+# the library, so a warning is an error only where the project builds it
+# itself: scripts/build-shim.sh, scripts/check-shim.sh.
+option(SHIM_WERROR "Treat compiler warnings as errors" OFF)
+if(SHIM_WERROR)
+    add_compile_options(-Werror)
+endif()
 # A client reads pa_timing_info by its layout, and the structure begins with
 # a time stamp. Soloist for 32-bit ARM is built with a 64-bit time, so the
 # library is too, on every architecture (src/stream.c stops the build when

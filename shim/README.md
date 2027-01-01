@@ -744,6 +744,9 @@ cmake -S shim -B build && cmake --build build
 ls build/libpulse.so.0*
 ```
 
+A warning of your compiler does not stop the build. The project's own
+builds add `-DSHIM_WERROR=ON`, with which it does.
+
 The Docker matrix builds the three architectures the releases ship, in
 the same images CI uses:
 

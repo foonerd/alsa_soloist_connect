@@ -38,6 +38,17 @@ jobs:
           stray=$(git status --porcelain --ignored | grep -v -x -e '!! out/' -e '!! dist/' || true)
           [ -z "$stray" ] || { echo "the build wrote outside out/ and dist/:" >&2; echo "$stray" >&2; exit 1; }
 
+  # The command the guide gives to whoever builds it themselves, on a
+  # distribution that is not the builder's, with its compiler and its flags.
+  source:
+    name: from source on Ubuntu
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake pkg-config libasound2-dev
+      - run: cmake -S shim -B "$RUNNER_TEMP/build" && cmake --build "$RUNNER_TEMP/build"
+      - run: test -e "$RUNNER_TEMP/build/libpulse.so.0"
+
   shell:
     name: shell lint
     runs-on: ubuntu-24.04
