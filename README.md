@@ -49,6 +49,16 @@ Pick the architecture of the Soloist binary, not of the kernel: a 64-bit kernel 
 
 The tag and `SOURCE_REVISION` identify the bytes. Changes are in [`shim/CHANGELOG.md`](shim/CHANGELOG.md).
 
+### Verifying a release
+
+`sha256sum -c SHA256SUMS --ignore-missing` says that a download is whole. From 0.2.17 on each file is also attested: a signed statement, kept apart from the release, says which commit of this repository it was built from and by which workflow run. The [GitHub CLI](https://cli.github.com/), 2.49 or newer, checks it:
+
+```
+gh attestation verify libpulse-arm64.so.0 --repo foonerd/alsa_soloist_connect
+```
+
+You can also build it yourself. Check out the tag, run `./docker/run-docker-shim.sh <arch>` and compare `out/<arch>/libpulse.so.0` with the release. The bytes are the same for as long as Debian 12 serves the packages it served on the day of the release.
+
 ---
 
 ## Repository layout

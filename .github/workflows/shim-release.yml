@@ -7,6 +7,12 @@ name: shim release
 # archives and the three bare libraries with their digests. The build writes
 # out/ and dist/ and nothing else; a step fails the run if it did. Run by
 # hand it builds everything and publishes nothing.
+#
+# The digests lie beside the files they describe, so whoever can change the
+# one can change the other. What says that a file was built here, from which
+# commit and by which run, is the attestation: signed for this run, and kept
+# apart from the release. The actions are named by commit, so what runs here
+# does not change under a tag.
 on:
   push:
     tags: ["shim-v*"]
@@ -30,7 +36,7 @@ jobs:
           - arch: armhf
             platform: linux/arm/v7
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The tag names the version the source carries
         if: startsWith(github.ref, 'refs/tags/shim-v')
         run: |
@@ -38,7 +44,7 @@ jobs:
           [ "$GITHUB_REF_NAME" = "shim-v$version" ] || { echo "the tag is $GITHUB_REF_NAME, shim/CMakeLists.txt carries $version" >&2; exit 1; }
           grep -q "^# Soloist ALSA shim $version\$" shim/README.md || { echo "shim/README.md is not headed 'Soloist ALSA shim $version'" >&2; exit 1; }
       # The ARM containers run under QEMU, as they do on the workstation.
-      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         if: matrix.arch != 'amd64'
       - run: docker/run-docker-shim.sh ${{ matrix.arch }}
       # The regression tests ship with the source from the fix for issue 1;
@@ -54,7 +60,7 @@ jobs:
         run: |
           stray=$(git status --porcelain --ignored | grep -v -x -e '!! out/' -e '!! dist/' || true)
           [ -z "$stray" ] || { echo "the build wrote outside out/ and dist/:" >&2; echo "$stray" >&2; exit 1; }
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: shim-${{ matrix.arch }}
           path: |
@@ -69,9 +75,11 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: shim-*
           merge-multiple: true
@@ -84,13 +92,26 @@ jobs:
           version="${GITHUB_REF_NAME#shim-v}"
           {
             printf 'Soloist ALSA shim %s: `libpulse.so.0` for Spotify Soloist, built from `shim/` at %s in Debian 12 containers. Runtime link is `libasound` and libc only.\n\n' "$version" "$(git rev-parse HEAD)"
-            printf 'One archive per userspace, each holding `libpulse.so.0`, `SOURCE_REVISION` and `LICENSE`: `amd64` (x86_64), `arm64` (aarch64), `armhf` (armv7l). The same library is also here on its own as `libpulse-<arch>.so.0`, to be saved as `libpulse.so.0`. `SHA256SUMS` carries the digest of every file. The contract, the environment and how to install it on any Linux are in `shim/README.md`; the changes in `shim/CHANGELOG.md`.\n\n'
+            printf 'One archive per userspace, each holding `libpulse.so.0`, `SOURCE_REVISION` and `LICENSE`: `amd64` (x86_64), `arm64` (aarch64), `armhf` (armv7l). The same library is also here on its own as `libpulse-<arch>.so.0`, to be saved as `libpulse.so.0`. `SHA256SUMS` carries the digest of every file, and `gh attestation verify <file> --repo foonerd/alsa_soloist_connect` says from which commit it was built. The contract, the environment and how to install it on any Linux are in `shim/README.md`; the changes in `shim/CHANGELOG.md`.\n\n'
             cat .github/release-footer.md
           } > dist/notes.md
+      - name: Say where the files were built
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/soloist-shim-*.tar.gz
+            dist/libpulse-*.so.0
+      - name: It is found again by the command the guide gives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in dist/soloist-shim-*.tar.gz dist/libpulse-*.so.0; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY"
+          done
       # Published as a pre-release: promoted by hand once it has been
       # through the device checks
       # (gh release edit <tag> --prerelease=false).
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           prerelease: true
           body_path: dist/notes.md

@@ -33,6 +33,7 @@ All notable changes to the Soloist ALSA shim, `libpulse.so.0` for Spotify Solois
 - **The build checks the names Soloist looks up.** Soloist loads the library and looks up 48 names, which `ABI.txt` lists. Nothing compared the library with that list: one that had lost a name was built, passed every test and would have been released, and Soloist would have had no audio. The build fails now if the library exports any other set of names than the list, or if it needs a newer glibc than the guide says. New test `names`, on the built library.
 - **Whoever builds the release archive gets the release's archive.** It took the modes of the files as the checkout had them, so with another umask the same library gave an archive with another digest. The modes are the same for everyone now.
 - **The source can be a part of another project.** Its CMake file looked for its own headers in the folder of whichever project was being built, so `add_subdirectory` gave no library. It was compiled with `-O2` whatever a packager or a build type asked for; it is now where nothing is asked for.
+- **A release says where it was built.** The digests of a release lie beside the files they describe, so whoever could change a file could change its digest. Each file is attested now: a signed statement that GitHub keeps apart from the release names the commit and the workflow run it was built by, and `gh attestation verify` checks it. The actions the workflows use are named by commit.
 
 ## [0.2.16] - 2027-01-01
 
