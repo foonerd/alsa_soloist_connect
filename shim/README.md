@@ -758,7 +758,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Thirty-eight tests. Twenty-five use controlled ALSA responses without opening
+Thirty-nine tests. Twenty-six use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -783,6 +783,7 @@ an audio device:
 - the formats a stream is made in, and the ones it is refused in;
 - the channels a stream and a volume may have;
 - the volume and the trim in each format a stream is made in;
+- a full buffer that nothing is taken out of;
 - drain and recovery (a device that ran dry and is then paused has all
   it was given counted, as when it is recovered first; a recovery under
   a pause adds nothing);

@@ -137,7 +137,7 @@ ring_read(struct ring *r, void *data, size_t n)
         p += chunk;
         left -= chunk;
     }
-    if (r->r == r->w)
+    if (n && r->r == r->w)
         r->empty = 1;
     pthread_mutex_unlock(&r->lock);
     return n;
@@ -190,7 +190,7 @@ ring_drop(struct ring *r, size_t n)
             r->r = r->buf;
         left -= chunk;
     }
-    if (r->r == r->w)
+    if (n && r->r == r->w)
         r->empty = 1;
     pthread_mutex_unlock(&r->lock);
 }

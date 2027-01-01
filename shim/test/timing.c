@@ -4097,6 +4097,27 @@ volume_cases(void)
     }
 }
 
+/* Nothing taken out of a full buffer leaves it full: its two marks are at one
+ * place, as they are in an empty one. */
+static void
+full_ring_cases(void)
+{
+    struct ring *ring = ring_new(64);
+    char in[64], out[64];
+
+    memset(in, 0x5a, sizeof(in));
+    check("full ring: it is filled", ring_write(ring, in, sizeof(in)), sizeof(in));
+    ring_drop(ring, 0);
+    check("full ring: nothing is dropped", ring_readable(ring), sizeof(in));
+    check("full ring: nothing is read", ring_read(ring, out, 0), 0);
+    check("full ring: and it is full", ring_readable(ring), sizeof(in));
+    check("full ring: with no room", ring_writable(ring), 0);
+    check("full ring: all of it is read", ring_read(ring, out, sizeof(out)), sizeof(out));
+    check("full ring: as it was written", memcmp(in, out, sizeof(in)), 0);
+    check("full ring: then it is empty", ring_readable(ring), 0);
+    ring_free(ring);
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -4154,6 +4175,8 @@ int main(int argc, char **argv)
         channels_cases(context);
     else if (argc == 2 && strcmp(argv[1], "volume") == 0)
         volume_cases();
+    else if (argc == 2 && strcmp(argv[1], "full-ring") == 0)
+        full_ring_cases();
     else
         return 2;
     pa_context_unref(context);
