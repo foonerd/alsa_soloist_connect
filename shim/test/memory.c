@@ -12,6 +12,7 @@
  */
 #include "../src/shim.h"
 
+#include <dirent.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -213,6 +214,28 @@ client(void)
     return good;
 }
 
+/* Waits until no other thread runs in this process. The library has one from
+ * the moment it is loaded, for two seconds. A copy of the process has no
+ * such thread, but it has every lock that thread held at that moment, and
+ * nobody to let go of it: one of the address sanitizer's, for one. An
+ * emulator can have a thread of its own, so the wait has an end. */
+static void
+alone(void)
+{
+    DIR *threads;
+    int ms, count = 2;
+
+    for (ms = 0; count > 1 && ms < 5000; ms += 10)
+    {
+        sleep_ms(10);
+        threads = opendir("/proc/self/task");
+        for (count = threads ? -2 : 1; threads && readdir(threads);)
+            count++;
+        if (threads)
+            closedir(threads);
+    }
+}
+
 /* The client's answer in a process of its own, or 100 and the signal that
  * ended it. 200 is for a client that was never short of memory. */
 static int
@@ -242,6 +265,7 @@ main(void)
 
     setenv("APULSE_PLAYBACK_DEVICE", "null", 1);
     unsetenv("APULSE_YIELD_PATH");
+    alone();
     answer = client_apart(NEVER, 0);
     if (answer != 203)
     {
