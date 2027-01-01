@@ -559,8 +559,7 @@ stream_feed(pa_stream *s, pa_io_event_flags_t events)
         return;
     }
     got = (got / fs) * fs;
-    shim_apply_volume(s->io_buf, got, s->volume, &s->ss);
-    shim_apply_trim(s->io_buf, got, &s->ss);
+    shim_apply_gain(s->io_buf, got, s->volume, &s->ss);
     shim_convert_to_alsa(s->io_buf, got / fs, s->ss.channels, s->ss.format,
                          s->alsa_fmt);
     wr = device_writei(s->pcm, s->io_buf, got / fs);

@@ -246,9 +246,8 @@ int shim_yield_path_set(void);
 const char *shim_playback_device(void);
 int shim_external_volume(void);
 float shim_trim_gain(void);
-void shim_apply_volume(void *buf, size_t bytes, const pa_volume_t *vol,
-                       const pa_sample_spec *ss);
-void shim_apply_trim(void *buf, size_t bytes, const pa_sample_spec *ss);
+void shim_apply_gain(void *buf, size_t bytes, const pa_volume_t *vol,
+                     const pa_sample_spec *ss);
 size_t shim_frame_size(const pa_sample_spec *ss);
 size_t shim_alsa_frame_size(snd_pcm_format_t fmt, unsigned channels);
 void shim_convert_to_alsa(void *buf, size_t frames, unsigned channels,

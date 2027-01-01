@@ -41,6 +41,7 @@ All notable changes to the Soloist ALSA shim, `libpulse.so.0` for Spotify Solois
 - **A card that says it holds more than it does no longer keeps Soloist waiting.** When the music has run out the library waits until the card has played what it holds, and tells Soloist then. It believed any figure: a card that said ten seconds was waited for ten seconds, though it had stopped long before, and Soloist heard of the end that much later. The card is looked at after twice the buffer at the latest now, and its figure is believed there only if it has gone down with the time.
 - **Soloist is told once that the music has run out.** A card that died after Soloist had been told so told it a second time.
 - **A stream may be let go of in any call the library makes.** A client that was done with its stream when it was told that it had started, had run dry or was connected, and released it there, left the library working on memory that was no longer there. The library holds the stream, and the context, until its own work on it is done. Soloist has not been seen to do this. New test `timing-let-go-in-call`.
+- **Volume and trim are one step.** A stream of whole numbers that the client turned up above full and `APULSE_OUTPUT_TRIM_DB` turned down was cut off in between, though what came out in the end had room. Soloist sends floats, which are not cut off.
 
 ## [0.2.16] - 2027-01-01
 

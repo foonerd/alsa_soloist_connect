@@ -4235,11 +4235,11 @@ volume_cases(void)
             if (turns[turn].trim)
             {
                 setenv("APULSE_OUTPUT_TRIM_DB", turns[turn].trim, 1);
-                shim_apply_trim(buf, 3 * 2 * bytes, &spec);
+                shim_apply_gain(buf, 3 * 2 * bytes, NULL, &spec);
                 unsetenv("APULSE_OUTPUT_TRIM_DB");
             }
             else
-                shim_apply_volume(buf, 3 * 2 * bytes, turns[turn].volume, &spec);
+                shim_apply_gain(buf, 3 * 2 * bytes, turns[turn].volume, &spec);
             for (frame = 0; frame < 3; frame++)
                 for (side = 0; side < 2; side++)
                     wrong += memcmp(buf + (frame * 2 + side) * bytes, turns[turn].after[side], bytes) != 0;
@@ -4250,18 +4250,32 @@ volume_cases(void)
         for (frame = 0; frame < 3; frame++)
             for (side = 0; side < 2; side++)
                 memcpy(buf + (frame * 2 + side) * bytes, forms[k].plain[side], bytes);
-        shim_apply_volume(buf, 3 * 2 * bytes, full, &spec);
+        shim_apply_gain(buf, 3 * 2 * bytes, full, &spec);
         for (frame = 0, side = 0; frame < 3; frame++)
             side += memcmp(buf + frame * 2 * bytes, forms[k].plain[0], bytes) != 0 ||
                     memcmp(buf + (frame * 2 + 1) * bytes, forms[k].plain[1], bytes) != 0;
         snprintf(name, sizeof(name), "volume: %s, full: frames that are changed", forms[k].name);
         check(name, side, 0);
-        shim_apply_volume(buf, 3 * 2 * bytes, mute, &spec);
+        shim_apply_gain(buf, 3 * 2 * bytes, mute, &spec);
         /* A float may be silent and have a sign. */
         for (frame = 0; frame < 3 * 2 * bytes; frame++)
             buf[frame] &= forms[k].format == PA_SAMPLE_FLOAT32LE || forms[k].format == PA_SAMPLE_FLOAT32BE ? 0x7f : 0xff;
         snprintf(name, sizeof(name), "volume: %s, none: it is silent", forms[k].name);
         check(name, memcmp(buf, silent, 3 * 2 * bytes), 0);
+    }
+
+    /* Three times as loud and 12 dB down is three quarters in the end, and no
+     * sample is beyond the end of its format then. */
+    {
+        const pa_sample_spec spec = {PA_SAMPLE_S16NE, 44100, 2};
+        const pa_volume_t three[PA_CHANNELS_MAX] = {PA_VOLUME_NORM * 3, PA_VOLUME_NORM * 3};
+        int16_t both[2] = {16384, -16384};
+
+        setenv("APULSE_OUTPUT_TRIM_DB", "-12", 1);
+        shim_apply_gain(both, sizeof(both), three, &spec);
+        unsetenv("APULSE_OUTPUT_TRIM_DB");
+        check("volume: turned up and trimmed down", both[0], 12346);
+        check("volume: turned up and trimmed down, the other way", both[1], -12346);
     }
 }
 
@@ -4576,7 +4590,7 @@ setting_cases(pa_context *context)
         said = said_end();
         lines = lines_with(said, "APULSE_OUTPUT_TRIM_DB");
         sample[0] = sample[1] = 0.125f;
-        shim_apply_trim((char *)sample, sizeof(sample), &spec);
+        shim_apply_gain((char *)sample, sizeof(sample), NULL, &spec);
         snprintf(what, sizeof(what), "the trim '%s': the gain, in millionths", trims[k].value);
         check(what, llround(sample[1] * 8e6), llround(pow(10, trims[k].gain_db / 20) * 1e6));
         snprintf(what, sizeof(what), "the trim '%s': the lines", trims[k].value);

@@ -572,31 +572,22 @@ scale(void *buf, size_t bytes, const pa_sample_spec *ss, const float *g)
                 scale_sample(buf, i * channels + ch, ss->format, g[ch]);
 }
 
+/* The client's volume and the trim, in one step: an integer sample that the
+ * one takes beyond the end of its format may be brought back by the other. */
 void
-shim_apply_volume(void *buf, size_t bytes, const pa_volume_t *vol,
-                  const pa_sample_spec *ss)
-{
-    float g[PA_CHANNELS_MAX];
-    size_t ch;
-
-    if (shim_external_volume() || !buf || !vol || !ss || ss->channels > PA_CHANNELS_MAX)
-        return;
-    for (ch = 0; ch < ss->channels; ch++)
-        g[ch] = (float)vol[ch] / (float)PA_VOLUME_NORM;
-    scale(buf, bytes, ss, g);
-}
-
-void
-shim_apply_trim(void *buf, size_t bytes, const pa_sample_spec *ss)
+shim_apply_gain(void *buf, size_t bytes, const pa_volume_t *vol,
+                const pa_sample_spec *ss)
 {
     const float trim = shim_trim_gain();
     float g[PA_CHANNELS_MAX];
     size_t ch;
 
-    if (trim == 1.f || !buf || !ss || ss->channels > PA_CHANNELS_MAX)
+    if (shim_external_volume())
+        vol = NULL;
+    if ((!vol && trim == 1.f) || !buf || !ss || ss->channels > PA_CHANNELS_MAX)
         return;
     for (ch = 0; ch < ss->channels; ch++)
-        g[ch] = trim;
+        g[ch] = vol ? (float)vol[ch] / (float)PA_VOLUME_NORM * trim : trim;
     scale(buf, bytes, ss, g);
 }
 
