@@ -657,6 +657,7 @@ Soloist builds the library has been checked against:
 
 | Soloist | Names it looks up | Played through the library on |
 |---|---|---|
+| 2.1.1.29 | the 48 of `ABI.txt`, on arm32 | Volumio 4, 32-bit ARM, Raspberry Pi Zero 2 W with a USB DAC, `plug:volumio`, library 0.2.16 |
 | 2.1.1.27 | the 48 of `ABI.txt`, on arm64 | Debian 13 (trixie), 64-bit ARM, the system's glibc 2.41 and alsa-lib 1.2.14, `plughw` on the card, no PipeWire or PulseAudio installed, library 0.2.15 |
 | 2.1.1 | the 48 of `ABI.txt`, on x86_64, arm64 and arm32 | Volumio 4, 32-bit ARM, `plug:volumio`, library 0.2.13 |
 | 1.4.0 | not compared; none was missing at startup | Volumio 4, 32-bit ARM, `plug:volumio`, library 0.2.13 |
@@ -665,9 +666,9 @@ Soloist builds the library has been checked against:
 A Soloist build stops starting 90 days after it was built, so the older
 rows age out on their own.
 
-Releases are published as pre-releases and promoted once confirmed on a
-hardware PCM and on a software-plugin chain. The notes on each release
-page say which. Changes are in [CHANGELOG.md](CHANGELOG.md).
+A release is published as a pre-release and promoted by hand. What has
+been played, and with which library, is in the table above. Changes are
+in [CHANGELOG.md](CHANGELOG.md).
 
 To check a running Soloist against a release:
 
