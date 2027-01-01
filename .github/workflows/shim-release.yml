@@ -101,11 +101,12 @@ jobs:
           subject-path: |
             dist/soloist-shim-*.tar.gz
             dist/libpulse-*.so.0
+            dist/SHA256SUMS
       - name: It is found again by the command the guide gives
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for f in dist/soloist-shim-*.tar.gz dist/libpulse-*.so.0; do
+          for f in dist/soloist-shim-*.tar.gz dist/libpulse-*.so.0 dist/SHA256SUMS; do
             gh attestation verify "$f" --repo "$GITHUB_REPOSITORY"
           done
       # Published as a pre-release: promoted by hand once it has been
