@@ -1033,11 +1033,11 @@ The four tests against ALSA itself make their lookups as the system's
 alsa-lib has them made: on a held configuration with alsa-lib 1.1.2 or
 later, which the container has.
 
-CI runs them in the same container on every push, and once more under
-the address sanitizer, which stops a test at the first use of memory
-that was freed. The release workflow runs them for each architecture
-before it archives the library. To run them under the sanitizer
-yourself, add `-DCMAKE_C_FLAGS=-fsanitize=address` to the command above.
+CI runs them for each architecture at every change, in the container the
+library is built in, and once more under the address sanitizer, which
+stops a test at the first use of memory that was freed. The release
+workflow runs them for each architecture again before it archives the
+library. To run them under the sanitizer yourself, add `-DCMAKE_C_FLAGS=-fsanitize=address` to the command above.
 
 GNU AddressSanitizer builds use non-PIE linking for the test
 executables; the shared library remains position-independent.

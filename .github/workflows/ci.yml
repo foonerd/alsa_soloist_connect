@@ -8,36 +8,49 @@ on:
 permissions:
   contents: read
 
-# The shim is compiled for amd64 in its Debian 12 container on every push and
-# pull request, its regression tests run in the same container, and the
-# result is archived as a release would be, so a change under shim/ is built
-# and tested before it is tagged. The build may write out/ and dist/ and
-# nothing else. The three architectures are shim-release.yml's.
+# The shim is compiled for the three architectures in the release's Debian 12
+# containers on every push and pull request, its regression tests run in the
+# same containers, and the result is archived as a release would be, so a
+# change is built and tested for all of them before it is tagged. The build
+# may write out/ and dist/ and nothing else.
 jobs:
   shim:
-    name: shim amd64 library
+    name: shim ${{ matrix.arch }} library
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+          - arch: arm64
+            platform: linux/arm64
+          - arch: armhf
+            platform: linux/arm/v7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: docker/run-docker-shim.sh amd64
+      # The ARM containers run under QEMU, as they do on the workstation.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: matrix.arch != 'amd64'
+      - run: docker/run-docker-shim.sh ${{ matrix.arch }}
       - name: The regression tests, in the same container
-        if: hashFiles('scripts/check-shim.sh') != ''
         run: |
-          docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
+          docker run --rm --network none --platform ${{ matrix.platform }} \
+            -v "$PWD:/src:ro" soloist-shim-builder:${{ matrix.arch }} \
             bash /src/scripts/check-shim.sh
       # A test that uses memory after it was freed passes without the
       # sanitizer and is stopped at that use with it.
       - name: The same tests under the address sanitizer
-        if: hashFiles('scripts/check-shim.sh') != ''
+        if: matrix.arch == 'amd64'
         run: |
           docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
             bash /src/scripts/check-shim.sh -DCMAKE_C_FLAGS=-fsanitize=address
-      - run: scripts/shim-release.sh archive amd64
+      - run: scripts/shim-release.sh archive ${{ matrix.arch }}
       - name: The archive is the same whatever the modes of the checkout
         run: |
           first=$(sha256sum dist/*.tar.gz)
-          chmod 0600 LICENSE && sudo chmod 0700 out/amd64/libpulse.so.0
-          scripts/shim-release.sh archive amd64
+          chmod 0600 LICENSE && sudo chmod 0775 out/${{ matrix.arch }}/libpulse.so.0
+          scripts/shim-release.sh archive ${{ matrix.arch }}
           [ "$first" = "$(sha256sum dist/*.tar.gz)" ]
       - name: Nothing was written outside out/ and dist/
         run: |
