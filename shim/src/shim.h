@@ -89,7 +89,6 @@ struct pa_mainloop {
     int poll_failed;
     pthread_t thread;
     int have_thread;
-    int in_poll;
     int in_dispatch;
     pa_io_event *io_gone;
 };
@@ -228,6 +227,7 @@ size_t ring_read(struct ring *r, void *data, size_t n);
 size_t ring_peek(struct ring *r, void *data, size_t n);
 void ring_drop(struct ring *r, size_t n);
 
+void shim_thread_name(const char *name);
 void shim_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void shim_scrub_cmdline_secrets(void);
 void shim_api(const char *fn);

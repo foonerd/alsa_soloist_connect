@@ -36,6 +36,7 @@ All notable changes to the Soloist ALSA shim, `libpulse.so.0` for Spotify Solois
 - **A release says where it was built.** The digests of a release lie beside the files they describe, so whoever could change a file could change its digest. Each file is attested now: a signed statement that GitHub keeps apart from the release names the commit and the workflow run it was built by, and `gh attestation verify` checks it. The actions the workflows use are named by commit.
 - **A release can be built again later.** The build image and the compiler were whatever Debian 12 had on the day, so the same source could give other bytes a month later. Both are of one day now, named in `docker/`.
 - **All three architectures are tested at every change.** The repository's own checks built and tested the 64-bit PC library alone; the two for ARM were tested when a release was already tagged.
+- **The library's threads have names.** In a list of a program's threads they were called like the program. They are `shim-loop`, `shim-open`, `shim-close` and `shim-key` now. A field that was written and never read is gone.
 
 ## [0.2.16] - 2027-01-01
 

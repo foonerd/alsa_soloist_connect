@@ -482,10 +482,8 @@ mainloop_iterate(pa_mainloop *m, int block)
 
     if (m->poll_lock)
         pthread_mutex_unlock(m->poll_lock);
-    m->in_poll = 1;
     n = poll(fds, (nfds_t)nfds, timeout);
     err = n < 0 ? errno : 0;
-    m->in_poll = 0;
     if (m->poll_lock)
         pthread_mutex_lock(m->poll_lock);
 
@@ -609,6 +607,7 @@ mainloop_thread(void *arg)
 {
     pa_threaded_mainloop *tm = arg;
 
+    shim_thread_name("shim-loop");
     pthread_mutex_lock(&tm->lock);
     tm->m->thread = pthread_self();
     tm->m->have_thread = 1;

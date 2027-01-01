@@ -163,10 +163,20 @@ shim_scrub_cmdline_secrets(void)
     unsetenv("API_KEY");
 }
 
+/* Names the calling thread, one of the library's own, for whoever lists the
+ * threads of the program. Fifteen characters at most. What an ALSA plug-in
+ * starts from that thread begins with the name. */
+void
+shim_thread_name(const char *name)
+{
+    pthread_setname_np(pthread_self(), name);
+}
+
 static void *
 scrub_cmdline_later(void *unused)
 {
     (void)unused;
+    shim_thread_name("shim-key");
     usleep(SHIM_API_KEY_SCRUB_DELAY_US);
     shim_scrub_cmdline_secrets();
     return NULL;

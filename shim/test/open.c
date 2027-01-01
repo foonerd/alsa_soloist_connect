@@ -23,6 +23,7 @@ static int status_glob(const char *pattern, int flags,
 #include "../src/stream.c"
 
 #include "said.h"
+#include "thread_names.h"
 #include "timer_note.h"
 
 #include <fcntl.h>
@@ -1227,6 +1228,7 @@ close_that_stays(pa_context *context)
     nanosleep(&nearly, NULL);
     acquire_retry(context->api, second->acquire_ev, NULL, second);
     said = said_end();
+    check("stays: the thread that closes has its name", thread_is_there("shim-close"), 1);
     check("stays: no device while the close is waited for", second->pcm != NULL, 0);
     check("stays: and nothing is said of it", lines_with(said, "has not returned"), 0);
     check("stays: nothing is called failed", lines_with(said, "failed"), 0);
@@ -2205,6 +2207,7 @@ slow_open(const char *module)
     check("play: the client has the lock meanwhile", slow_lock(mainloop) < SLOW_CALL_MS, 1);
     check("play: no device yet", stream->pcm != NULL, 0);
     pa_threaded_mainloop_unlock(mainloop);
+    check("play: the thread that opens has its name", thread_is_there("shim-open"), 1);
     check("play: the device took what was written",
           taken_by_the_device(mainloop, stream, &state), 0);
     check("play: the device runs", state, SND_PCM_STATE_RUNNING);

@@ -19,11 +19,14 @@
  *   shim_loop_test started        what a program inherits that the client
  *                                 starts, and what a copy of the client may
  *                                 do
+ *   shim_loop_test thread-names   what the library's threads are called
  *
  * All but stop-own and unlock-other, which are calls a PulseAudio library
  * does not allow, give the same answers with such a library.
  */
 #include <pulse/pulseaudio.h>
+
+#include "thread_names.h"
 
 #include <fcntl.h>
 #include <inttypes.h>
@@ -523,6 +526,22 @@ started(void)
     pa_threaded_mainloop_free(other);
 }
 
+/* Someone who lists the threads of a program can tell the library's own. The
+ * program's keep the name they have. */
+static void
+thread_names(void)
+{
+    char own[32] = "";
+    FILE *f = fopen("/proc/self/comm", "r");
+
+    check("the loop has its name", thread_is_there("shim-loop"), 1);
+    check("so has the thread that is there from the load on", thread_is_there("shim-key"), 1);
+    check("the program's own name is there to read", f && fgets(own, sizeof(own), f), 1);
+    check("and is not one of the library's", strncmp(own, "shim-", 5) != 0, 1);
+    if (f)
+        fclose(f);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -540,6 +559,7 @@ main(int argc, char **argv)
         { "log-threads", log_threads },
         { "timer-once", timer_once },
         { "started", started },
+        { "thread-names", thread_names },
     };
     sigset_t waited;
     size_t i;

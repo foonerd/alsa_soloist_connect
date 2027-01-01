@@ -481,6 +481,11 @@ to driver` at the end of a track, `is buffering` and `Starting playback`
 around a stop and a start, `tryStartPlayback failed` while it waits to
 have enough audio to start.
 
+In a list of Soloist's threads, as `top -H` gives it, the library's own are
+`shim-loop`, which feeds the card, `shim-open` and `shim-close`, which are
+there while a device is opened or closed, and `shim-key`, which is gone two
+seconds after the load.
+
 A dry spell that recovered, which is what a brief stall on the Soloist
 side looks like now:
 
@@ -788,7 +793,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Forty-eight tests. Thirty use controlled ALSA responses without opening
+Forty-nine tests. Thirty use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -994,7 +999,7 @@ goes on once the fault is over. A device that runs empty twelve times in a
 row because the client is late is kept, and so is one that is done with the
 audio in half the time it lasts.
 
-Ten use the built library and only the calls a client makes, each in a
+Eleven use the built library and only the calls a client makes, each in a
 process of its own. In six the threaded loop is stopped while another
 thread has the lock, which the stop waits for, also for longer than 2 s;
 while another thread waits for a signal, which goes on when it is
@@ -1010,7 +1015,8 @@ In the ninth the client uses the loop's timers itself: one fires once for
 each time it is given, one without a time does not fire, and timers that
 are always due leave the lock to others. In the tenth a program that the
 client starts inherits no file of the loop, and a copy of the client that
-has not become another program is refused when it connects.
+has not become another program is refused when it connects. In the
+eleventh the library's threads have their names.
 
 One plays on ALSA's null device again and again, and each time another of
 the library's allocations fails, first alone and then with all that follow

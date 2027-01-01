@@ -823,6 +823,7 @@ pcm_close_worker(void *arg)
 {
     struct closing *c = arg;
 
+    shim_thread_name("shim-close");
     close_device(c->pcm);
     closing_leave(c);
     free(c);
@@ -1302,6 +1303,7 @@ opening_worker(void *arg)
     struct opening *o = arg;
     int left;
 
+    shim_thread_name("shim-open");
     open_device(o);
     pthread_mutex_lock(&o->lock);
     left = o->left;
