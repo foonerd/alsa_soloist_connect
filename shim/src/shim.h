@@ -37,6 +37,10 @@ struct pa_io_event {
     struct pollfd *asks;
     int nasks;
     struct pollfd *pollfd;
+    /* Freed while the loop tells its events what the poll found: it is no
+     * longer one of them, and its memory stays until they are all told. */
+    int gone;
+    pa_io_event *next_gone;
 };
 
 struct pa_time_event {
@@ -71,6 +75,7 @@ struct pa_mainloop {
     int have_thread;
     int in_poll;
     int in_dispatch;
+    pa_io_event *io_gone;
 };
 
 struct pa_threaded_mainloop {

@@ -84,6 +84,9 @@ int __wrap_snd_pcm_poll_descriptors_count(snd_pcm_t *pcm)
     return 0;
 }
 
+/* The next answer of the device on its descriptors, where it is an error. */
+static int poll_answer;
+
 /*
  * A playback PCM may hand out a descriptor that polls for input: the
  * descriptor of dmix is a timer, and a tick on it is reported to the caller
@@ -93,8 +96,13 @@ int __wrap_snd_pcm_poll_descriptors_revents(snd_pcm_t *pcm, struct pollfd *pfds,
                                             unsigned int nfds,
                                             unsigned short *revents)
 {
+    int answer = poll_answer;
+
     (void)pcm;
     (void)nfds;
+    poll_answer = 0;
+    if (answer)
+        return answer;
     *revents = (unsigned short)pfds[0].revents;
     if (*revents & POLLIN)
         *revents = (unsigned short)((*revents & ~POLLIN) | POLLOUT);
@@ -3790,6 +3798,83 @@ interrupted_cases(pa_context *context)
     closes_done();
 }
 
+static unsigned gone_told;
+
+/* In the place of the stream's own callback: who tells the event, and when. */
+static void
+gone_ready(pa_mainloop_api *api, pa_io_event *event, int fd,
+           pa_io_event_flags_t events, void *userdata)
+{
+    (void)api;
+    (void)event;
+    (void)fd;
+    (void)events;
+    (void)userdata;
+    gone_told++;
+}
+
+/* A client that gives its stream up when it is told that it ran dry, and
+ * begins another event in its place. */
+static pa_io_event *in_its_place;
+
+static void
+gives_up(pa_stream *stream, void *userdata)
+{
+    const int *other = userdata;
+    pa_mainloop_api *api = stream->c->api;
+
+    underflows++;
+    pa_stream_disconnect(stream);
+    in_its_place = api->io_new(api, *other, PA_IO_EVENT_INPUT, gone_ready, NULL);
+}
+
+/*
+ * The device of a stream reports an error, and a prepare leaves it dead: the
+ * client is told of the underflow, and gives the stream up in that call. The
+ * event of the device goes with the stream. The loop was about to tell it of
+ * the error, and must not: neither the event that is gone nor one that was
+ * made meanwhile and may be where that one was.
+ */
+static void
+given_up_cases(pa_threaded_mainloop *mainloop, pa_context *context)
+{
+    pa_stream *stream = new_stream(context, PA_SAMPLE_S16LE, 44100, 2);
+    int tick[2], other[2];
+
+    check("given up: pipe", pipe(tick), 0);
+    check("given up: second pipe", pipe(other), 0);
+    check("given up: tick", write(tick[1], "t", 1), 1);
+    device_descriptor(context, stream, tick[0]);
+    stream->ioe->cb = gone_ready;
+    pa_stream_set_underflow_callback(stream, gives_up, &other[0]);
+    underflows = 0;
+    pcm_state = SND_PCM_STATE_XRUN;
+    pcm_avail = -EIO;
+    hold_next_ready(tick[0]);
+    check("given up: the loop starts", pa_threaded_mainloop_start(mainloop), 0);
+    check("given up: the poll found the device ready", hold_reaches(HOLD_HELD), 1);
+    pa_threaded_mainloop_lock(mainloop);
+    stream->ioe->events = PA_IO_EVENT_NULL;
+    poll_answer = -EIO;
+    pa_threaded_mainloop_unlock(mainloop);
+    hold_let_go();
+    check("given up: the loop made its turn", hold_reaches(HOLD_TURNED), 1);
+    pa_threaded_mainloop_lock(mainloop);
+    check("given up: the client was told of the underflow once", underflows, 1);
+    check("given up: the stream is gone", pa_stream_get_state(stream), PA_STREAM_TERMINATED);
+    check("given up: its event is told nothing after that", gone_told, 0);
+    context->api->io_free(in_its_place);
+    pa_stream_unref(stream);
+    pa_threaded_mainloop_unlock(mainloop);
+    pa_threaded_mainloop_stop(mainloop);
+    hold_off();
+    closes_done();
+    close(tick[0]);
+    close(tick[1]);
+    close(other[0]);
+    close(other[1]);
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -3837,6 +3922,8 @@ int main(int argc, char **argv)
         config_held_cases();
     else if (argc == 2 && strcmp(argv[1], "interrupted") == 0)
         interrupted_cases(context);
+    else if (argc == 2 && strcmp(argv[1], "given-up") == 0)
+        given_up_cases(mainloop, context);
     else
         return 2;
     pa_context_unref(context);

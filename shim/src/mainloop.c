@@ -101,6 +101,31 @@ api_io_enable(pa_io_event *e, pa_io_event_flags_t events)
 }
 
 static void
+io_release(pa_io_event *e)
+{
+    free(e->asks);
+    free(e);
+}
+
+/*
+ * The loop tells its events from a list it made before. A call from there
+ * may free any of them, the one that is told included, and may make another
+ * that would have the same address: an event that is freed meanwhile is
+ * marked, and released when the list is done with.
+ */
+static void
+dispatch_ends(pa_mainloop *m)
+{
+    pa_io_event *e;
+
+    m->in_dispatch = 0;
+    while ((e = m->io_gone) != NULL) {
+        m->io_gone = e->next_gone;
+        io_release(e);
+    }
+}
+
+static void
 api_io_free(pa_io_event *e)
 {
     pa_mainloop *m = e->m;
@@ -114,8 +139,13 @@ api_io_free(pa_io_event *e)
             break;
         }
     }
-    free(e->asks);
-    free(e);
+    if (m->in_dispatch) {
+        e->gone = 1;
+        e->next_gone = m->io_gone;
+        m->io_gone = e;
+    } else {
+        io_release(e);
+    }
     shim_wakeup(m);
 }
 
@@ -266,17 +296,6 @@ collect_dead_times(pa_mainloop *m)
 }
 
 static int
-io_registered(pa_mainloop *m, pa_io_event *e)
-{
-    int i;
-
-    for (i = 0; i < m->nio; i++)
-        if (m->io[i] == e)
-            return 1;
-    return 0;
-}
-
-static int
 defer_registered(pa_mainloop *m, pa_defer_event *e)
 {
     int i;
@@ -306,7 +325,7 @@ dispatch_defers(pa_mainloop *m)
         if (defer_registered(m, e) && e->enabled && e->cb)
             e->cb(&m->api, e, e->userdata);
     }
-    m->in_dispatch = 0;
+    dispatch_ends(m);
     free(dsnap);
 }
 
@@ -425,7 +444,7 @@ mainloop_iterate(pa_mainloop *m, int block)
         unsigned short revents = 0;
         int asks;
 
-        if (!io_registered(m, e) || !e->pollfd)
+        if (e->gone || !e->pollfd)
             continue;
         /*
          * What the descriptors of a device report is the device's to say,
@@ -475,11 +494,14 @@ mainloop_iterate(pa_mainloop *m, int block)
                 shim_stream_poll_error(e->userdata);
             else if (e->pcm)
                 snd_pcm_prepare(e->pcm);
+            /* The client may have given the stream up in that call. */
+            if (e->gone)
+                continue;
         }
         if ((revents & (POLLOUT | POLLIN | POLLERR | POLLHUP)) && e->cb)
             e->cb(&m->api, e, e->fd, to_pa((int)revents), e->userdata);
     }
-    m->in_dispatch = 0;
+    dispatch_ends(m);
     free(isnap);
 
     free(fds);
@@ -571,7 +593,7 @@ pa_threaded_mainloop_free(pa_threaded_mainloop *tm)
             let_go(userdata);
     }
     for (i = 0; i < m->nio; i++)
-        free(m->io[i]);
+        io_release(m->io[i]);
     free(m->io);
     for (i = 0; i < m->nte; i++)
         free(m->te[i]);
