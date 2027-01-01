@@ -439,9 +439,10 @@ Every line the library can print:
 | `context ready` | Soloist connected its Pulse context |
 | `connect corked=C yield=Y tlength=T minreq=M rate=R` | Soloist opened its stream; `T` and `M` in bytes after any cap; `Y` is 1 when a hand-over file is present at that moment |
 | `pcm open DEV period=P buffer=B rate=R client_fmt=F alsa=FMT` | the card opened; `P` and `B` in frames; `FMT` the format written |
-| `pcm wait DEV holder=NAME` | the card is busy; retrying; `NAME` is the process holding it. With a hand-over file named it is also written when Soloist connects a paused stream and the card is found held: that try is the only one until Soloist tells the stream to play |
+| `pcm wait DEV holder=NAME` | the card is busy; retrying; `NAME` is the process holding it, which is Soloist itself when another stream of it, or a close that has not returned, has the card. With a hand-over file named it is also written when Soloist connects a paused stream and the card is found held: that try is the only one until Soloist tells the stream to play |
 | `pcm wait DEV: the hand-over file PATH is there` | Soloist wants to play and the hand-over file keeps the card closed; written once for each wait; the library looks for the file every 50 ms |
-| `pcm wait DEV: an earlier close of the device has not returned` | the library closed the device (a hand-over, a device that died, a disconnect) and that close has not come back after seven waits; no device is opened until it has, and the open goes on being tried every 800 ms; written once for each wait |
+| `pcm wait DEV: an earlier close of the device has not returned, the device is opened without it` | the library closed the device (a hand-over, a device that died, a disconnect) and that close has not come back within three seconds; it is waited for no more, and the device is opened beside it; written once for each such close |
+| `pcm close: no thread for it (ERR), closed in place` | the system refused the thread a device is closed on; the device was closed all the same, by the call that gave it up |
 | `pcm open DEV takes long, the client is not kept waiting for it` | the open has not come back after half a second and goes on by itself; Soloist's calls are answered meanwhile, and the stream is given the device when it comes: `pcm open`, or one of the lines below, then follows |
 | `pcm open DEV given up, the card is asked back` | the hand-over file appeared before such an open had come back; the device is closed as it comes, and opened again when the file is gone and Soloist plays |
 | `pcm open DEV failed: Device or resource busy holder=NAME` | still busy after seven retries; retrying every 800 ms |
@@ -708,7 +709,7 @@ and compare with the archive you unpacked.
 | Soloist plays, the device is silent and the diagnostics never show `pcm open` | Soloist reached PipeWire and did not ask for PulseAudio | run Soloist where PipeWire is not within its reach; see [How it works](#how-it-works) |
 | `symbol lookup error` or `undefined symbol: pa_...` at startup | a Soloist newer than the ABI list | report the name; see [How it works](#how-it-works) |
 | Silence after another player used the card; diag says `pcm wait ... the hand-over file PATH is there` | the hand-over file is still present | remove it; the library opens the card within 50 ms if Soloist is playing, otherwise on its next play |
-| Silence after a hand-over or a device fault; diag says `pcm wait ... an earlier close of the device has not returned` | the device, or an ALSA plugin in front of it, does not return from its close | the card is opened as soon as the close returns; if it never does, restart Soloist and report the device and its ALSA configuration |
+| Silence after a hand-over or a device fault; diag says `pcm wait ... an earlier close of the device has not returned` | the device, or an ALSA plugin in front of it, does not return from its close | the card is opened as soon as it can be had; if `Device or resource busy` with Soloist's own name follows and stays, restart Soloist, and report the device and its ALSA configuration |
 
 ## Reporting a problem
 

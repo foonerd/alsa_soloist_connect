@@ -11,6 +11,12 @@
  *   shim_open_test MODULE slow-open
  *                             opens that take long, with the loop running
  */
+#include <glob.h>
+
+/* The cards' status is looked for by this function (see held_by_itself). */
+static int status_glob(const char *pattern, int flags,
+                       int (*failed)(const char *, int), glob_t *found);
+#define glob(pattern, flags, failed, found) status_glob(pattern, flags, failed, found)
 #include "../src/stream.c"
 
 #include "said.h"
@@ -1155,23 +1161,34 @@ dead_at_a_paused_flush(pa_context *context)
     closes_done();
 }
 
+/* No holder of a card is read from the system here, but the one file below,
+ * which has the form of a card's status and names this very program. */
+static const char *card_status;
+
+static int
+status_glob(const char *pattern, int flags, int (*failed)(const char *, int), glob_t *found)
+{
+    return (glob)(card_status ? card_status : pattern, flags, failed, found);
+}
+
 /*
  * A close that does not return. The library closes a device on a thread of
  * its own and opens none while such a close is on its way: on a card that
- * takes one client the open would find it busy. A close that has not
- * returned after seven waits is said, once; the open goes on being tried,
- * and it goes through when the close has returned. The test device here
- * does not return from its close for as long as the file is there.
+ * takes one client the open would find it busy. A close that is away for
+ * three seconds is said, once, and is waited for no more: the next try opens
+ * the device. The test device here does not return from its close for as long
+ * as the file is there.
  */
 static void
 close_that_stays(pa_context *context)
 {
     static const int expected[] = {50, 100, 200, 400, 800, 800, 800, 800, 800};
-    const char *line = "soloist-shim: pcm wait plug:stays48: an earlier close of the device has not returned";
+    const char *line = "soloist-shim: pcm wait plug:stays48: an earlier close of the device has not returned, the device is opened without it";
+    const struct timespec nearly = {2, 0}, rest = {1, 200 * 1000000L};
     char path[] = "/tmp/shim-open-test-XXXXXX";
     char text[400];
     pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
-    pa_stream *first, *second;
+    pa_stream *first, *second, *third;
     const char *said;
     unsigned k;
     int fd = mkstemp(path);
@@ -1193,65 +1210,28 @@ close_that_stays(pa_context *context)
     pa_stream_unref(first);
     check("stays: the close is on its way", __sync_fetch_and_add(&pcm_closes_in_flight, 0), 1);
 
-    /* The next stream waits: six tries, and nothing is said yet. */
+    /* The next stream waits. It is the time that counts and not the tries:
+     * ten of them, and two seconds, and the close is still waited for. */
     second = pa_stream_new(context, "stays, second", &spec, NULL);
     said_begin();
     check("stays: connect while the close is on its way", pa_stream_connect_playback(second, NULL, NULL, 0, NULL, NULL), 0);
-    for (k = 0; k < 5; k++)
+    for (k = 0; k < 9; k++)
     {
         snprintf(text, sizeof(text), "stays: the wait before try %u", k + 2);
         check(text, wait_set(second), expected[k]);
         acquire_retry(context->api, second->acquire_ev, NULL, second);
     }
-    said = said_end();
-    check("stays: no device while the close is on its way", second->pcm != NULL, 0);
-    check("stays: six waits, and it is not yet said", lines_equal(said, line), 0);
-
-    /* The seventh: said. */
-    said_begin();
+    nanosleep(&nearly, NULL);
     acquire_retry(context->api, second->acquire_ev, NULL, second);
     said = said_end();
-    check("stays: at the seventh wait it is said", lines_equal(said, line), 1);
-
-    /* And not again, for as long as it lasts; the tries go on. */
-    said_begin();
-    for (k = 6; k < 9; k++)
-    {
-        snprintf(text, sizeof(text), "stays: the wait before try %u", k + 2);
-        check(text, wait_set(second), expected[k]);
-        acquire_retry(context->api, second->acquire_ev, NULL, second);
-    }
-    said = said_end();
-    check("stays: it is not said again", lines_with(said, "has not returned"), 0);
+    check("stays: no device while the close is waited for", second->pcm != NULL, 0);
+    check("stays: and nothing is said of it", lines_with(said, "has not returned"), 0);
     check("stays: nothing is called failed", lines_with(said, "failed"), 0);
-    check("stays: still no device", second->pcm != NULL, 0);
     check("stays: the next try is set", wait_set(second), 800);
 
-    /* The close returns: the next try opens the device. */
-    check("stays: the file is removed", unlink(path), 0);
-    closes_done();
-    said_begin();
-    acquire_retry(context->api, second->acquire_ev, NULL, second);
-    said = said_end();
-    check("stays: with the close returned the device is open", second->pcm != NULL, 1);
-    check("stays: the open is said", lines_starting(said, "soloist-shim: pcm open plug:stays48 period="), 1);
-
-    /* A new wait of the same stream is said anew. */
-    fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
-    check("stays: the file is there again", fd >= 0, 1);
-    if (fd >= 0)
-        close(fd);
-    stream_release(second, 0);
-    said_begin();
-    for (k = 0; k < 9; k++)
-        shim_stream_acquire(second);
-    said = said_end();
-    check("stays: a new wait is said once", lines_equal(said, line), 1);
-
     /* While the hand-over file is there it is the file that keeps the
-     * device closed, and that is what is said: a try that may not open
-     * counts no wait for the close. */
-    stream_reset_acquire(second);
+     * device closed, and that is what is said, however old the close. */
+    nanosleep(&rest, NULL);
     setenv("APULSE_YIELD_PATH", "/dev/null", 1);
     said_begin();
     for (k = 0; k < 9; k++)
@@ -1260,14 +1240,63 @@ close_that_stays(pa_context *context)
     unsetenv("APULSE_YIELD_PATH");
     check("stays: under a hand-over the file is what is said, once", lines_with(said, "the hand-over file /dev/null is there"), 1);
     check("stays: under a hand-over the close is not said", lines_with(said, "has not returned"), 0);
-    check("stays: under a hand-over no wait for the close is counted", second->close_waits, 0);
-    check("stays: the file is removed again", unlink(path), 0);
+
+    /* Three seconds are over: said, and the stream has its device. */
+    said_begin();
+    acquire_retry(context->api, second->acquire_ev, NULL, second);
+    said = said_end();
+    check("stays: after three seconds it is said", lines_equal(said, line), 1);
+    check("stays: and the device is open", second->pcm != NULL, 1);
+    check("stays: the open is said", lines_starting(said, "soloist-shim: pcm open plug:stays48 period="), 1);
+    check("stays: the close is still away", __sync_fetch_and_add(&pcm_closes_in_flight, 0), 1);
+
+    /* Nor does it keep any later stream waiting, or is it said again. */
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
+    said_begin();
+    third = pa_stream_new(context, "stays, third", &spec, NULL);
+    check("stays: a later stream connects", pa_stream_connect_playback(third, NULL, NULL, 0, NULL, NULL), 0);
+    said = said_end();
+    check("stays: the later stream has its device at once", third->pcm != NULL, 1);
+    check("stays: it is not said again", lines_with(said, "has not returned"), 0);
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:stays48", 1);
+
+    /* A close that begins later is waited for as the first one was. */
+    stream_release(second, 0);
+    check("stays: a second close is on its way", __sync_fetch_and_add(&pcm_closes_in_flight, 0), 2);
+    check("stays: and it is waited for", shim_stream_acquire(second), -1);
+
+    /* The closes return, and the next try opens the device. */
+    check("stays: the file is removed", unlink(path), 0);
     closes_done();
+    check("stays: with the closes returned the device is open", shim_stream_acquire(second), 0);
 
     check("stays: disconnect of the second", pa_stream_disconnect(second), 0);
     pa_stream_unref(second);
+    check("stays: disconnect of the third", pa_stream_disconnect(third), 0);
+    pa_stream_unref(third);
     closes_done();
     setenv("APULSE_PLAYBACK_DEVICE", "plug:held48", 1);
+}
+
+/* A card that this program itself still holds is said to be held by it. */
+static void
+held_by_itself(void)
+{
+    char path[] = "/tmp/shim-open-test-XXXXXX", note[256] = "", own[32];
+    int fd = mkstemp(path);
+    FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+
+    check("held by itself: the status is made", f != NULL, 1);
+    if (!f)
+        return;
+    fprintf(f, "state: RUNNING\nowner_pid   : %ld\n", (long)getpid());
+    fclose(f);
+    card_status = path;
+    pcm_holders_note(note, sizeof(note));
+    card_status = NULL;
+    snprintf(own, sizeof(own), "=%ld", (long)getpid());
+    check("held by itself: the program is named", strstr(note, own) != NULL, 1);
+    check("held by itself: the status is removed", unlink(path), 0);
 }
 
 static double
@@ -2292,6 +2321,22 @@ slow_open(const char *module)
     slow_end(mainloop, stream);
     check("no thread: closed", slow_lived('x'), 1);
 
+    /* And so is the close: a card that is not closed stays taken for as long
+     * as the program runs. */
+    slow_begin();
+    pa_threaded_mainloop_lock(mainloop);
+    stream = slow_stream(context, "no thread to close: connect", &took);
+    check("no thread to close: the stream has its device", stream->pcm != NULL, 1);
+    threads_refused = 1;
+    check("no thread to close: disconnect", pa_stream_disconnect(stream), 0);
+    check("no thread to close: a thread was asked for", threads_refused, 0);
+    threads_refused = 0;
+    check("no thread to close: the device is closed", slow_lived('x'), 1);
+    check("no thread to close: and no close is on its way",
+          __sync_fetch_and_add(&pcm_closes_in_flight, 0), 0);
+    pa_stream_unref(stream);
+    pa_threaded_mainloop_unlock(mainloop);
+
     /* The client ends its audio while an open is on its way: the loop stops,
      * everything is let go of, and the device goes as it comes. */
     slow_begin();
@@ -2369,6 +2414,7 @@ int main(int argc, char **argv)
     dead_device_handed_over(context, 1);
     dead_at_a_paused_flush(context);
     close_that_stays(context);
+    held_by_itself();
     idle_hand_over(mainloop, context);
 
     pa_context_unref(context);

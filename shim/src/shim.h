@@ -174,8 +174,6 @@ struct pa_stream {
      * two tries leaves it as it is. */
     int card_busy;
     int yield_wait_logged;
-    int close_waits;
-    int close_wait_logged;
     int open_fail_said;
     int reopen_pending;
     /* The call that takes a dead device away is for the device the stream

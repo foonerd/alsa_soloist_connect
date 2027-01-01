@@ -644,34 +644,150 @@ stream_cancel_underflow(pa_stream *s)
     s->underflow_ev = NULL;
 }
 
-static void *
-pcm_close_worker(void *arg)
-{
-    snd_pcm_t *pcm = arg;
+/*
+ * The closes that are on their way. A close is made on a thread of its own
+ * because it may not return: it waits for the driver, or for the plug-ins in
+ * front of the card. It is waited for because the card may be taken until it
+ * returns, and for so long only: a close that does not return in this time
+ * may never do so, and the card may be there all the same, as one is that
+ * was pulled out and put in again.
+ */
+#define CLOSE_WAIT_MS 3000
 
+struct closing {
+    struct closing *next;
+    snd_pcm_t *pcm;
+    int64_t since; /* when it began, in ms */
+    int late;      /* it has been found to take longer than is waited for */
+};
+
+/* The device is being opened yet and is closed when it comes. */
+#define CLOSE_NOT_BEGUN INT64_MAX
+
+static pthread_mutex_t closes_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct closing *closes;
+
+static int64_t
+now_ms(void)
+{
+    struct timespec now;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+        return 0;
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static void
+closing_enter(struct closing *c, int64_t since)
+{
+    c->since = since;
+    pthread_mutex_lock(&closes_lock);
+    c->next = closes;
+    closes = c;
+    pthread_mutex_unlock(&closes_lock);
+    __sync_fetch_and_add(&pcm_closes_in_flight, 1);
+}
+
+/* The device has come, and its close begins now. */
+static void
+closing_begins(struct closing *c)
+{
+    pthread_mutex_lock(&closes_lock);
+    c->since = now_ms();
+    pthread_mutex_unlock(&closes_lock);
+}
+
+/* It has returned. What held it is freed before it is counted out. */
+static void
+closing_leave(struct closing *c)
+{
+    struct closing **at = &closes;
+
+    pthread_mutex_lock(&closes_lock);
+    while (*at != c)
+        at = &(*at)->next;
+    *at = c->next;
+    pthread_mutex_unlock(&closes_lock);
+}
+
+/* Whether a close is on its way that is still waited for. When late is
+ * given it is set to 1 if one was found that is not, and was before. */
+static int
+closes_awaited(int *late)
+{
+    struct closing *c;
+    int64_t now;
+    int awaited = 0;
+
+    if (!in_flight(&pcm_closes_in_flight))
+        return 0;
+    now = now_ms();
+    pthread_mutex_lock(&closes_lock);
+    for (c = closes; c; c = c->next) {
+        if (c->since == CLOSE_NOT_BEGUN || now - c->since < CLOSE_WAIT_MS) {
+            awaited = 1;
+        } else if (late && !c->late) {
+            c->late = 1;
+            *late = 1;
+        }
+    }
+    pthread_mutex_unlock(&closes_lock);
+    return awaited;
+}
+
+static void
+close_device(snd_pcm_t *pcm)
+{
     snd_pcm_nonblock(pcm, 1);
     snd_pcm_drop(pcm);
     snd_pcm_close(pcm);
+}
+
+static void *
+pcm_close_worker(void *arg)
+{
+    struct closing *c = arg;
+
+    close_device(c->pcm);
+    closing_leave(c);
+    free(c);
     __sync_fetch_and_sub(&pcm_closes_in_flight, 1);
     return NULL;
 }
 
+/*
+ * Gives the device to a thread that closes it. Where no thread is to be had
+ * it is closed here: a device that is not closed stays taken, by this very
+ * program, for as long as it runs.
+ */
 static void
 stream_abandon_pcm(snd_pcm_t *pcm)
 {
+    struct closing *c;
     pthread_t t;
     pthread_attr_t attr;
+    int err = ENOMEM;
 
     if (!pcm)
         return;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    __sync_fetch_and_add(&pcm_closes_in_flight, 1);
-    if (pthread_create(&t, &attr, pcm_close_worker, pcm) != 0) {
-        __sync_fetch_and_sub(&pcm_closes_in_flight, 1);
-        shim_log("pcm close worker failed, abandoning handle\n");
+    c = calloc(1, sizeof(*c));
+    if (c) {
+        c->pcm = pcm;
+        closing_enter(c, now_ms());
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        err = pthread_create(&t, &attr, pcm_close_worker, c);
+        pthread_attr_destroy(&attr);
     }
-    pthread_attr_destroy(&attr);
+    if (err == 0)
+        return;
+    shim_log("pcm close: no thread for it (%s), closed in place\n", strerror(err));
+    close_device(pcm);
+    if (c) {
+        closing_leave(c);
+        free(c);
+        __sync_fetch_and_sub(&pcm_closes_in_flight, 1);
+    }
 }
 
 /*
@@ -740,8 +856,6 @@ stream_reset_acquire(pa_stream *s)
     s->busy_wait_logged = 0;
     s->busy_fail_logged = 0;
     s->yield_wait_logged = 0;
-    s->close_waits = 0;
-    s->close_wait_logged = 0;
 }
 
 /*
@@ -767,33 +881,28 @@ stream_yield_holds(pa_stream *s)
  * No device is opened while the close of an earlier one is still on its
  * way: on a card that takes one client the open would find it busy. Nor is
  * one opened beside an open that is on its way, whichever stream it is for.
- * A close returns within the first waits. One that has not returned after
- * seven is said, once for each wait: for as long as it stays away the
- * stream has no device, and without the line the log of such a player
- * shows a stream that was started and nothing after it. An open that takes
- * long has its own line (stream_open_pcm).
+ * A close returns within the first waits. One that stays away longer than it
+ * is waited for is said, once: the open that follows may find the card held
+ * by it. An open that takes long has its own line (stream_open_pcm).
  */
 static int
-stream_close_holds(pa_stream *s)
+close_holds(void)
 {
-    if (!in_flight(&pcm_closes_in_flight))
-        return in_flight(&pcm_opens_in_flight) != 0;
-    if (s->close_waits < 7)
-        s->close_waits++;
-    if (s->close_waits >= 7 && !s->close_wait_logged) {
-        s->close_wait_logged = 1;
-        shim_log("pcm wait %s: an earlier close of the device has not returned\n",
-                 shim_playback_device());
-    }
-    return 1;
+    int late = 0;
+
+    if (closes_awaited(&late))
+        return 1;
+    if (late)
+        shim_log("pcm wait %s: an earlier close of the device has not returned,"
+                 " the device is opened without it\n", shim_playback_device());
+    return in_flight(&pcm_opens_in_flight) != 0;
 }
 
 /*
- * Waits until no close is on its way, for at most ms milliseconds, and says
- * whether that came. A close is made on a thread of its own because it may
- * not return; one that does returns within a few milliseconds. The wait is
- * the time that has passed, not the number of its sleeps: a signal cuts a
- * sleep short.
+ * Waits until no close is on its way that an open waits for, for at most ms
+ * milliseconds, and says whether that came. A close that returns does so
+ * within a few milliseconds. The wait is the time that has passed, not the
+ * number of its sleeps: a signal cuts a sleep short.
  */
 static int
 stream_closes_returned(unsigned ms)
@@ -803,8 +912,8 @@ stream_closes_returned(unsigned ms)
     int64_t waited;
 
     if (clock_gettime(CLOCK_MONOTONIC, &from) != 0)
-        return !in_flight(&pcm_closes_in_flight);
-    while (in_flight(&pcm_closes_in_flight)) {
+        return !closes_awaited(NULL);
+    while (closes_awaited(NULL)) {
         if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
             return 0;
         /* In nanoseconds: counted in whole milliseconds, a wait that
@@ -841,14 +950,14 @@ open_fail_is_new(pa_stream *s, int reason)
     return 1;
 }
 
-/* Playback nodes held by someone other than this process. Used only to
- * name a waiter or a single hard fail, not to decide whether to open:
+/* The playback nodes that are held, and by whom: another program, or this
+ * one, with a stream of its own or a close that has not returned. Used only
+ * to name a waiter or a single hard fail, not to decide whether to open:
  * plug:volumio's EBUSY is the truth. */
 static void
 pcm_holders_note(char *buf, size_t buflen)
 {
     glob_t g;
-    pid_t self = getpid();
     size_t used = 0;
     size_t i;
 
@@ -876,7 +985,7 @@ pcm_holders_note(char *buf, size_t buflen)
             break;
         }
         fclose(f);
-        if (pid <= 0 || pid == self)
+        if (pid <= 0)
             continue;
         {
             char commpath[64];
@@ -975,6 +1084,7 @@ struct opening {
     pthread_cond_t ended;
     int done;
     int left;
+    struct closing closing; /* its place among the closes once it is left */
 
     char *dev;
     pa_sample_spec ss;
@@ -1103,17 +1213,18 @@ opening_worker(void *arg)
 
     open_device(o);
     pthread_mutex_lock(&o->lock);
+    left = o->left;
+    /* Counted as a close from the moment it was left. */
+    if (left)
+        closing_begins(&o->closing);
     __sync_fetch_and_sub(&pcm_opens_in_flight, 1);
     o->done = 1;
-    left = o->left;
     pthread_cond_signal(&o->ended);
     pthread_mutex_unlock(&o->lock);
     if (left) {
-        /* Counted as a close from the moment it was left. */
-        if (o->pcm) {
-            snd_pcm_drop(o->pcm);
-            snd_pcm_close(o->pcm);
-        }
+        if (o->pcm)
+            close_device(o->pcm);
+        closing_leave(&o->closing);
         opening_free(o);
         __sync_fetch_and_sub(&pcm_closes_in_flight, 1);
     }
@@ -1220,7 +1331,7 @@ stream_leave_opening(pa_stream *s)
     pthread_mutex_lock(&o->lock);
     done = o->done;
     if (!done) {
-        __sync_fetch_and_add(&pcm_closes_in_flight, 1);
+        closing_enter(&o->closing, CLOSE_NOT_BEGUN);
         o->left = 1;
     }
     pthread_mutex_unlock(&o->lock);
@@ -1411,7 +1522,7 @@ stream_open_pcm(pa_stream *s)
         return 0;
     if (stream_yield_holds(s))
         return -1;
-    if (stream_close_holds(s))
+    if (close_holds())
         return -1;
     if (s->opening)
         return opening_ended(s->opening, 0) ? stream_take_opening(s) : -1;
@@ -1486,7 +1597,7 @@ shim_stream_acquire(pa_stream *s)
         return -1;
     if (stream_yield_holds(s))
         return -1;
-    if (stream_close_holds(s))
+    if (close_holds())
         return -1;
     if (stream_open_pcm(s) < 0)
         return -1;
