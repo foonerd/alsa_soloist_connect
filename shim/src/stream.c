@@ -27,6 +27,14 @@ _Static_assert(sizeof(((pa_timing_info *)0)->timestamp) == 2 * sizeof(int64_t),
                "pa_timing_info must begin with a time stamp of sixteen bytes");
 
 static volatile int pcm_closes_in_flight;
+static volatile int pcm_opens_in_flight;
+
+/* The two are counted on other threads than the one that asks. */
+static int
+in_flight(volatile int *count)
+{
+    return __atomic_load_n(count, __ATOMIC_ACQUIRE);
+}
 
 static void stream_release(pa_stream *s, int keep_position);
 static void stream_clock_reset(pa_stream *s);
@@ -37,6 +45,7 @@ static void stream_clock_start(pa_stream *s);
 static int64_t stream_played_bytes(pa_stream *s);
 static void stream_set_state(pa_stream *s, pa_stream_state_t st);
 static int stream_open_pcm(pa_stream *s);
+static void stream_leave_opening(pa_stream *s);
 static void stream_schedule_reopen(pa_stream *s);
 static void stream_output_on(pa_stream *s);
 static void stream_first_write(pa_stream *s);
@@ -698,17 +707,19 @@ stream_yield_holds(pa_stream *s)
 
 /*
  * No device is opened while the close of an earlier one is still on its
- * way: on a card that takes one client the open would find it busy. A
- * close returns within the first waits. One that has not returned after
+ * way: on a card that takes one client the open would find it busy. Nor is
+ * one opened beside an open that is on its way, whichever stream it is for.
+ * A close returns within the first waits. One that has not returned after
  * seven is said, once for each wait: for as long as it stays away the
  * stream has no device, and without the line the log of such a player
- * shows a stream that was started and nothing after it.
+ * shows a stream that was started and nothing after it. An open that takes
+ * long has its own line (stream_open_pcm).
  */
 static int
 stream_close_holds(pa_stream *s)
 {
-    if (!pcm_closes_in_flight)
-        return 0;
+    if (!in_flight(&pcm_closes_in_flight))
+        return in_flight(&pcm_opens_in_flight) != 0;
     if (s->close_waits < 7)
         s->close_waits++;
     if (s->close_waits >= 7 && !s->close_wait_logged) {
@@ -734,8 +745,8 @@ stream_closes_returned(unsigned ms)
     int64_t waited;
 
     if (clock_gettime(CLOCK_MONOTONIC, &from) != 0)
-        return !pcm_closes_in_flight;
-    while (pcm_closes_in_flight) {
+        return !in_flight(&pcm_closes_in_flight);
+    while (in_flight(&pcm_closes_in_flight)) {
         if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
             return 0;
         /* In nanoseconds: counted in whole milliseconds, a wait that
@@ -895,103 +906,88 @@ stream_look_up_device(const char *dev, char *said, size_t saidlen)
     return err;
 }
 
-static int
-stream_open_pcm(pa_stream *s)
+/*
+ * An open of the device, made on a thread of its own: what is asked for and
+ * what came of it. Nothing of the stream is touched there. Whoever finds it
+ * ended has the handle and frees the rest; an open the stream has left is
+ * closed and freed by its own thread.
+ */
+struct opening {
+    pthread_mutex_t lock;
+    pthread_cond_t ended;
+    int done;
+    int left;
+
+    char *dev;
+    pa_sample_spec ss;
+    snd_pcm_uframes_t want_period;
+    snd_pcm_uframes_t want_buffer;
+
+    snd_pcm_t *pcm;
+    int err;             /* ALSA's error of the open itself */
+    const char *refused; /* the part of the stream the opened device refuses */
+    unsigned near;       /* the rate it offers in place of the stream's, or 0 */
+    snd_pcm_format_t alsa_fmt;
+    size_t alsa_fs;
+    unsigned rate;
+    snd_pcm_uframes_t period;
+    snd_pcm_uframes_t buffer;
+    char said[sizeof(alsa_said)];
+    int looked;
+    char looked_said[sizeof(alsa_said)];
+    char holders[256];
+};
+
+static void
+open_device(struct opening *o)
 {
     snd_pcm_hw_params_t *hw;
     snd_pcm_sw_params_t *sw;
-    snd_pcm_uframes_t period = 0, buffer = 0, want_p = 0, want_b = 0;
-    unsigned rate;
-    int err, dir = 0, nfds, k;
-    size_t fs = shim_frame_size(&s->ss);
-    struct pollfd *fds;
-    const char *dev = shim_playback_device();
-    const char *why = NULL;
-    char looked_said[sizeof(alsa_said)];
-    int looked;
+    unsigned rate = o->ss.rate;
+    int dir = 0;
 
-    if (s->pcm)
-        return 0;
-    if (stream_yield_holds(s))
-        return -1;
-    if (stream_close_holds(s))
-        return -1;
-
-    looked = stream_look_up_device(dev, looked_said, sizeof(looked_said));
+    o->looked = stream_look_up_device(o->dev, o->looked_said, sizeof(o->looked_said));
     alsa_said[0] = '\0';
     snd_lib_error_set_handler(keep_alsa);
-    err = snd_pcm_open(&s->pcm, dev, SND_PCM_STREAM_PLAYBACK, 0);
+    o->err = snd_pcm_open(&o->pcm, o->dev, SND_PCM_STREAM_PLAYBACK, 0);
     snd_lib_error_set_handler(NULL);
-    s->card_busy = err == -EBUSY;
-    if (err == -EBUSY) {
-        char holders[256];
-
-        s->pcm = NULL;
-        s->busy_waits++;
-        pcm_holders_note(holders, sizeof(holders));
-        if (!s->busy_wait_logged) {
-            s->busy_wait_logged = 1;
-            shim_log("pcm wait %s%s%s\n", dev, holders[0] ? " holder=" : "",
-                     holders);
-        }
-        if (s->busy_waits >= 7 && !s->busy_fail_logged) {
-            s->busy_fail_logged = 1;
-            shim_log("pcm open %s failed: Device or resource busy%s%s\n", dev,
-                     holders[0] ? " holder=" : "", holders);
-        }
-        return -1;
+    snprintf(o->said, sizeof(o->said), "%s", alsa_said);
+    if (o->err < 0) {
+        o->pcm = NULL;
+        if (o->err == -EBUSY)
+            pcm_holders_note(o->holders, sizeof(o->holders));
+        return;
     }
-    if (err < 0) {
-        if (open_fail_is_new(s, err))
-            shim_log("pcm open %s failed: %s%s%s%s\n", dev, snd_strerror(err),
-                     alsa_said[0] ? " (ALSA: " : "", alsa_said,
-                     alsa_said[0] ? ")" : "");
-        return -1;
-    }
-    if (looked < 0)
-        shim_log("pcm open %s: a lookup in alsa's configuration failed before it: %s%s%s%s\n",
-                 dev, snd_strerror(looked),
-                 looked_said[0] ? " (ALSA: " : "", looked_said,
-                 looked_said[0] ? ")" : "");
 
     snd_pcm_hw_params_malloc(&hw);
-    snd_pcm_hw_params_any(s->pcm, hw);
-    snd_pcm_hw_params_set_access(s->pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED);
-    why = "the sample format is refused";
-    if (set_app_format(s->pcm, hw, s->ss.format, &s->alsa_fmt) < 0)
-        goto fail;
-    s->alsa_fs = shim_alsa_frame_size(s->alsa_fmt, s->ss.channels);
-    if (s->alsa_fs == 0)
-        goto fail;
+    snd_pcm_hw_params_any(o->pcm, hw);
+    snd_pcm_hw_params_set_access(o->pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED);
+    o->refused = "the sample format is refused";
+    if (set_app_format(o->pcm, hw, o->ss.format, &o->alsa_fmt) < 0)
+        goto out;
+    o->alsa_fs = shim_alsa_frame_size(o->alsa_fmt, o->ss.channels);
+    if (o->alsa_fs == 0)
+        goto out;
     /* Application rate is the client's. The outer plug resamples to the slave.
      * set_rate_near on an ioplug can snap 44.1 to 48 or 88.2 and play fast.
      * If the exact rate is refused, fail: do not write 44.1 frames at 48 k. */
-    why = "the rate is refused";
-    snd_pcm_hw_params_set_rate_resample(s->pcm, hw, 1);
-    rate = s->ss.rate;
-    if (snd_pcm_hw_params_set_rate(s->pcm, hw, rate, 0) < 0) {
-        unsigned near = rate;
-
-        dir = 0;
-        if (snd_pcm_hw_params_set_rate_near(s->pcm, hw, &near, &dir) < 0)
-            goto fail;
-        if (near != s->ss.rate) {
-            if (open_fail_is_new(s, REFUSED_RATE_NEAR))
-                shim_log("pcm rate %u refused (near=%u)\n", s->ss.rate,
-                         near);
-            why = NULL;
-            goto fail;
+    o->refused = "the rate is refused";
+    snd_pcm_hw_params_set_rate_resample(o->pcm, hw, 1);
+    if (snd_pcm_hw_params_set_rate(o->pcm, hw, rate, 0) < 0) {
+        if (snd_pcm_hw_params_set_rate_near(o->pcm, hw, &rate, &dir) < 0)
+            goto out;
+        if (rate != o->ss.rate) {
+            o->near = rate;
+            goto out;
         }
-        rate = near;
     }
-    why = "the channels are refused";
-    if (snd_pcm_hw_params_set_channels(s->pcm, hw, s->ss.channels) < 0)
-        goto fail;
-    if (fs)
-        want_p = s->attr.minreq / fs;
-    why = "no period is accepted";
-    if (pick_period(s->pcm, hw, want_p, &period) < 0)
-        goto fail;
+    o->rate = rate;
+    o->refused = "the channels are refused";
+    if (snd_pcm_hw_params_set_channels(o->pcm, hw, o->ss.channels) < 0)
+        goto out;
+    o->refused = "no period is accepted";
+    if (pick_period(o->pcm, hw, o->want_period, &o->period) < 0)
+        goto out;
     /*
      * The period of a device need not be a whole number of frames at the
      * client's rate: 1024 frames of a device held at 48 kHz are 940.8 at
@@ -999,47 +995,244 @@ stream_open_pcm(pa_stream *s)
      * every whole number of periods as the buffer. The nearest the device
      * offers is taken then.
      */
-    if (snd_pcm_hw_params_set_period_size(s->pcm, hw, period, 0) < 0) {
+    if (snd_pcm_hw_params_set_period_size(o->pcm, hw, o->period, 0) < 0) {
         dir = 0;
-        if (snd_pcm_hw_params_set_period_size_near(s->pcm, hw, &period, &dir) < 0)
-            goto fail;
+        if (snd_pcm_hw_params_set_period_size_near(o->pcm, hw, &o->period, &dir) < 0)
+            goto out;
     }
-    if (fs)
-        want_b = s->attr.tlength / fs;
-    why = "no buffer is accepted";
-    if (pick_buffer(s->pcm, hw, period, want_b, &buffer) == 0) {
-        if (snd_pcm_hw_params_set_buffer_size(s->pcm, hw, buffer) < 0)
-            goto fail;
+    o->refused = "no buffer is accepted";
+    if (pick_buffer(o->pcm, hw, o->period, o->want_buffer, &o->buffer) == 0) {
+        if (snd_pcm_hw_params_set_buffer_size(o->pcm, hw, o->buffer) < 0)
+            goto out;
     } else {
-        buffer = want_b > 4 * period ? want_b : 4 * period;
-        if (snd_pcm_hw_params_set_buffer_size_near(s->pcm, hw, &buffer) < 0)
-            goto fail;
+        o->buffer = o->want_buffer > 4 * o->period ? o->want_buffer : 4 * o->period;
+        if (snd_pcm_hw_params_set_buffer_size_near(o->pcm, hw, &o->buffer) < 0)
+            goto out;
     }
-    why = "the parameters are refused";
-    if (snd_pcm_hw_params(s->pcm, hw) < 0)
-        goto fail;
-    snd_pcm_hw_params_get_period_size(hw, &period, &dir);
-    snd_pcm_hw_params_get_buffer_size(hw, &buffer);
-    snd_pcm_hw_params_free(hw);
-    hw = NULL;
+    o->refused = "the parameters are refused";
+    if (snd_pcm_hw_params(o->pcm, hw) < 0)
+        goto out;
+    snd_pcm_hw_params_get_period_size(hw, &o->period, &dir);
+    snd_pcm_hw_params_get_buffer_size(hw, &o->buffer);
 
-    s->period = period;
-    s->io_buf_bytes = (size_t)period * 4 * fs;
+    snd_pcm_sw_params_malloc(&sw);
+    snd_pcm_sw_params_current(o->pcm, sw);
+    snd_pcm_sw_params_set_avail_min(o->pcm, sw, o->period);
+    snd_pcm_sw_params(o->pcm, sw);
+    snd_pcm_sw_params_free(sw);
+    o->refused = "the device is not prepared";
+    if (snd_pcm_prepare(o->pcm) < 0)
+        goto out;
+    o->refused = NULL;
+out:
+    snd_pcm_hw_params_free(hw);
+}
+
+static void
+opening_free(struct opening *o)
+{
+    pthread_cond_destroy(&o->ended);
+    pthread_mutex_destroy(&o->lock);
+    free(o->dev);
+    free(o);
+}
+
+static void *
+opening_worker(void *arg)
+{
+    struct opening *o = arg;
+    int left;
+
+    open_device(o);
+    pthread_mutex_lock(&o->lock);
+    __sync_fetch_and_sub(&pcm_opens_in_flight, 1);
+    o->done = 1;
+    left = o->left;
+    pthread_cond_signal(&o->ended);
+    pthread_mutex_unlock(&o->lock);
+    if (left) {
+        /* Counted as a close from the moment it was left. */
+        if (o->pcm) {
+            snd_pcm_drop(o->pcm);
+            snd_pcm_close(o->pcm);
+        }
+        opening_free(o);
+        __sync_fetch_and_sub(&pcm_closes_in_flight, 1);
+    }
+    return NULL;
+}
+
+/*
+ * Begins the open the stream asks for. Where no thread is to be had it is
+ * made here, and has ended when this returns.
+ */
+static struct opening *
+opening_begin(pa_stream *s)
+{
+    struct opening *o = calloc(1, sizeof(*o));
+    size_t fs = shim_frame_size(&s->ss);
+    pthread_condattr_t clock;
+    pthread_attr_t detached;
+    pthread_t t;
+    int err;
+
+    if (!o)
+        return NULL;
+    o->dev = strdup(shim_playback_device());
+    if (!o->dev) {
+        free(o);
+        return NULL;
+    }
+    o->ss = s->ss;
+    if (fs) {
+        o->want_period = s->attr.minreq / fs;
+        o->want_buffer = s->attr.tlength / fs;
+    }
+    pthread_mutex_init(&o->lock, NULL);
+    pthread_condattr_init(&clock);
+    pthread_condattr_setclock(&clock, CLOCK_MONOTONIC);
+    pthread_cond_init(&o->ended, &clock);
+    pthread_condattr_destroy(&clock);
+
+    pthread_attr_init(&detached);
+    pthread_attr_setdetachstate(&detached, PTHREAD_CREATE_DETACHED);
+    __sync_fetch_and_add(&pcm_opens_in_flight, 1);
+    err = pthread_create(&t, &detached, opening_worker, o);
+    pthread_attr_destroy(&detached);
+    if (err != 0) {
+        open_device(o);
+        o->done = 1;
+        __sync_fetch_and_sub(&pcm_opens_in_flight, 1);
+    }
+    return o;
+}
+
+/* Waits until the open has ended, for at most ms milliseconds, and says
+ * whether it has. */
+static int
+opening_ended(struct opening *o, unsigned ms)
+{
+    struct timespec until;
+    int done, err = 0;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &until) != 0)
+        ms = 0;
+    until.tv_sec += ms / 1000;
+    until.tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (until.tv_nsec >= 1000000000L) {
+        until.tv_sec++;
+        until.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&o->lock);
+    while (!o->done && ms && err == 0)
+        err = pthread_cond_timedwait(&o->ended, &o->lock, &until);
+    done = o->done;
+    pthread_mutex_unlock(&o->lock);
+    return done;
+}
+
+/* What the stream waited for is there: it is the stream's no more. */
+static struct opening *
+stream_end_opening(pa_stream *s)
+{
+    struct opening *o = s->opening;
+
+    s->opening = NULL;
+    if (s->opening_ev && s->c->api->time_free)
+        s->c->api->time_free(s->opening_ev);
+    s->opening_ev = NULL;
+    return o;
+}
+
+/*
+ * The stream does not want the device any more that is being opened for it.
+ * A device that is there is closed as any other. An open that is still on
+ * its way closes its device itself when it ends, and counts as a close that
+ * has not returned until then: no other open is made beside it.
+ */
+static void
+stream_leave_opening(pa_stream *s)
+{
+    struct opening *o;
+    int done;
+
+    if (!s->opening)
+        return;
+    o = stream_end_opening(s);
+    pthread_mutex_lock(&o->lock);
+    done = o->done;
+    if (!done) {
+        __sync_fetch_and_add(&pcm_closes_in_flight, 1);
+        o->left = 1;
+    }
+    pthread_mutex_unlock(&o->lock);
+    if (!done)
+        return;
+    stream_abandon_pcm(o->pcm);
+    opening_free(o);
+}
+
+/* The open has ended, and the stream is given what came of it. */
+static int
+stream_take_opening(pa_stream *s)
+{
+    struct opening *o = stream_end_opening(s);
+    size_t fs = shim_frame_size(&s->ss);
+    const char *why;
+    struct pollfd *fds;
+    int nfds, k;
+
+    s->card_busy = o->err == -EBUSY;
+    if (o->err == -EBUSY) {
+        s->busy_waits++;
+        if (!s->busy_wait_logged) {
+            s->busy_wait_logged = 1;
+            shim_log("pcm wait %s%s%s\n", o->dev,
+                     o->holders[0] ? " holder=" : "", o->holders);
+        }
+        if (s->busy_waits >= 7 && !s->busy_fail_logged) {
+            s->busy_fail_logged = 1;
+            shim_log("pcm open %s failed: Device or resource busy%s%s\n",
+                     o->dev, o->holders[0] ? " holder=" : "", o->holders);
+        }
+        opening_free(o);
+        return -1;
+    }
+    if (o->err < 0) {
+        if (open_fail_is_new(s, o->err))
+            shim_log("pcm open %s failed: %s%s%s%s\n", o->dev,
+                     snd_strerror(o->err), o->said[0] ? " (ALSA: " : "",
+                     o->said, o->said[0] ? ")" : "");
+        opening_free(o);
+        return -1;
+    }
+    if (o->looked < 0)
+        shim_log("pcm open %s: a lookup in alsa's configuration failed before it: %s%s%s%s\n",
+                 o->dev, snd_strerror(o->looked),
+                 o->looked_said[0] ? " (ALSA: " : "", o->looked_said,
+                 o->looked_said[0] ? ")" : "");
+
+    why = o->refused;
+    if (o->near) {
+        if (open_fail_is_new(s, REFUSED_RATE_NEAR))
+            shim_log("pcm rate %u refused (near=%u)\n", s->ss.rate, o->near);
+        why = NULL;
+        goto fail;
+    }
+    if (why)
+        goto fail;
+
+    s->pcm = o->pcm;
+    s->alsa_fmt = o->alsa_fmt;
+    s->alsa_fs = o->alsa_fs;
+    s->period = o->period;
+    s->io_buf_bytes = (size_t)o->period * 4 * fs;
     if (s->io_buf_bytes < fs)
         s->io_buf_bytes = fs * 4;
     free(s->io_buf);
     s->io_buf = malloc(s->io_buf_bytes);
     why = "out of memory";
     if (!s->io_buf)
-        goto fail;
-
-    snd_pcm_sw_params_malloc(&sw);
-    snd_pcm_sw_params_current(s->pcm, sw);
-    snd_pcm_sw_params_set_avail_min(s->pcm, sw, period);
-    snd_pcm_sw_params(s->pcm, sw);
-    snd_pcm_sw_params_free(sw);
-    why = "the device is not prepared";
-    if (snd_pcm_prepare(s->pcm) < 0)
         goto fail;
 
     /*
@@ -1051,7 +1244,6 @@ stream_open_pcm(pa_stream *s)
     if (nfds < 0)
         nfds = 0;
     fds = calloc((size_t)nfds + 1, sizeof(*fds));
-    why = "out of memory";
     if (!fds)
         goto fail;
     nfds = snd_pcm_poll_descriptors(s->pcm, fds, (unsigned int)nfds);
@@ -1073,7 +1265,7 @@ stream_open_pcm(pa_stream *s)
     s->pcm_started = 0;
     if (s->ss.rate)
         s->configured_sink_usec =
-            (pa_usec_t)((uint64_t)buffer * 1000000ULL / s->ss.rate);
+            (pa_usec_t)((uint64_t)o->buffer * 1000000ULL / s->ss.rate);
     /*
      * The wait is over here and not before: a device that ALSA opens and
      * that then refuses the stream is still waited for, with the growing
@@ -1085,22 +1277,94 @@ stream_open_pcm(pa_stream *s)
     s->open_fail_said = 0;
     stream_watch_yield(s);
     shim_log("pcm open %s period=%lu buffer=%lu rate=%u client_fmt=%d alsa=%s\n",
-             dev, (unsigned long)period, (unsigned long)buffer, rate,
+             o->dev, (unsigned long)o->period, (unsigned long)o->buffer, o->rate,
              (int)s->ss.format, shim_alsa_format_name(s->alsa_fmt));
+    opening_free(o);
     return 0;
 
 fail:
     if (why && open_fail_is_new(s, REFUSED_PARAMS))
         shim_log("pcm open %s failed: %s (rate=%u channels=%u client_fmt=%d)\n",
-                 dev, why, s->ss.rate, (unsigned)s->ss.channels,
+                 o->dev, why, s->ss.rate, (unsigned)s->ss.channels,
                  (int)s->ss.format);
-    if (hw)
-        snd_pcm_hw_params_free(hw);
     s->alsa_fs = 0;
-    if (s->pcm) {
-        stream_abandon_pcm(s->pcm);
-        s->pcm = NULL;
+    s->pcm = NULL;
+    stream_abandon_pcm(o->pcm);
+    opening_free(o);
+    return -1;
+}
+
+/*
+ * How long a call waits for an open it makes. An open is over in well under
+ * a tenth of a second on a sound card, and the client is then told by it, as
+ * by every open that is quick: a stream that is filled next goes by whether
+ * another program holds the card. The loop's lock is held for that time and
+ * no longer. An open that takes more, as one may that waits for a far end to
+ * answer, is looked after by a timer.
+ */
+#define OPEN_WAIT_MS 500
+#define OPENING_LOOK_MS 20
+
+/*
+ * An open that took long is looked after until it ends. The stream is then
+ * given the device as by the try that began it: one that is to play plays,
+ * and a paused one keeps it, not started. When the card is asked back before
+ * that, the device goes as it comes, and the stream is one that waits for
+ * the card.
+ */
+static void
+opening_look(pa_mainloop_api *a, pa_time_event *e, const struct timeval *tv,
+             void *userdata)
+{
+    pa_stream *s = userdata;
+
+    (void)tv;
+    s->opening_ev = NULL;
+    if (a && a->time_free)
+        a->time_free(e);
+    if (!s->opening)
+        return;
+    if (shim_yield_requested()) {
+        shim_log("pcm open %s given up, the card is asked back\n", s->opening->dev);
+        stream_leave_opening(s);
+        return;
     }
+    if (!opening_ended(s->opening, 0)) {
+        s->opening_ev = shim_after_ms(s->c->api, OPENING_LOOK_MS, opening_look, s);
+        return;
+    }
+    if (stream_take_opening(s) < 0)
+        return; /* a stream that is to play has its timer for the next try */
+    shim_stream_set_output(s, 0);
+    if (s->acquire_ev && s->c->api->time_free)
+        s->c->api->time_free(s->acquire_ev);
+    s->acquire_ev = NULL;
+    if (s->want_running) {
+        s->paused = 0;
+        stream_clock_start(s);
+        stream_output_on(s);
+    }
+}
+
+static int
+stream_open_pcm(pa_stream *s)
+{
+    if (s->pcm)
+        return 0;
+    if (stream_yield_holds(s))
+        return -1;
+    if (stream_close_holds(s))
+        return -1;
+    if (s->opening)
+        return opening_ended(s->opening, 0) ? stream_take_opening(s) : -1;
+    s->opening = opening_begin(s);
+    if (!s->opening)
+        return -1;
+    if (opening_ended(s->opening, OPEN_WAIT_MS))
+        return stream_take_opening(s);
+    shim_log("pcm open %s takes long, the client is not kept waiting for it\n",
+             s->opening->dev);
+    s->opening_ev = shim_after_ms(s->c->api, OPENING_LOOK_MS, opening_look, s);
     return -1;
 }
 
@@ -1945,6 +2209,7 @@ pa_stream_disconnect(pa_stream *s)
         s->acquire_ev = NULL;
     }
     stream_cancel_underflow(s);
+    stream_leave_opening(s);
     stream_release(s, 0);
     stream_set_state(s, PA_STREAM_TERMINATED);
     return 0;
@@ -2159,6 +2424,7 @@ pa_stream_unref(pa_stream *s)
         stream_release(s, 0);
     if (--s->ref > 0)
         return;
+    stream_leave_opening(s);
     if (s->acquire_ev && s->c->api->time_free)
         s->c->api->time_free(s->acquire_ev);
     stream_unwatch_yield(s);

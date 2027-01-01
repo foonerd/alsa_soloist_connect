@@ -152,6 +152,10 @@ struct pa_stream {
     int64_t clock_last_played_bytes;
     int clock_running;
     pa_time_event *acquire_ev;
+    /* An open of the device that is on its way, or has ended and was not
+     * taken yet, and the timer that looks after one that takes long. */
+    struct opening *opening;
+    pa_time_event *opening_ev;
     pa_time_event *yield_ev;
     int acquire_attempts;
     /* When the device the stream has was opened, by the clock that does

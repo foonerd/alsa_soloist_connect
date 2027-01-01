@@ -8,6 +8,8 @@
  *   shim_open_test MODULE failing-hook
  *                             the first open of a process whose ALSA
  *                             configuration has a hook that cannot run
+ *   shim_open_test MODULE slow-open
+ *                             opens that take long, with the loop running
  */
 #include "../src/stream.c"
 
@@ -1929,6 +1931,388 @@ failing_hook(const char *module)
     return failures ? 1 : 0;
 }
 
+/*
+ * A device whose open takes long, as that of a device may that waits for a
+ * far end: a Bluetooth speaker, a player on the network, a USB device that
+ * wakes up. The loop's lock is what every call of the client waits for, and
+ * it is not held for as long as such an open takes. An open that is quick is
+ * over when the call that makes it returns, and the client is told by it.
+ */
+#define SLOW_OPEN_MS 1500
+/* No call waits longer than this for an open; the library's own limit is
+ * half of it. */
+#define SLOW_CALL_MS 1000
+
+static char slow_hold[256], slow_busy[256], slow_lives[256], slow_yield[256];
+static const int16_t slow_samples[2 * 8192];
+
+/* The library is refused this many of its next threads. */
+static int threads_refused;
+
+int __real_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
+                          void *(*start)(void *), void *arg);
+
+int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
+                          void *(*start)(void *), void *arg)
+{
+    if (threads_refused > 0)
+    {
+        threads_refused--;
+        return EAGAIN;
+    }
+    return __real_pthread_create(thread, attr, start, arg);
+}
+
+static void
+slow_sleep(long ms)
+{
+    const struct timespec step = {ms / 1000, (ms % 1000) * 1000000};
+
+    nanosleep(&step, NULL);
+}
+
+static int64_t
+slow_now(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void
+slow_file(const char *path)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+
+    check("slow open: a file of the test", fd >= 0, 1);
+    if (fd >= 0)
+        close(fd);
+}
+
+static void *
+slow_let_go(void *ms)
+{
+    slow_sleep((long)(intptr_t)ms);
+    unlink(slow_hold);
+    return NULL;
+}
+
+/* The next open of the device takes this long. */
+static pthread_t
+slow_hold_open(long ms)
+{
+    pthread_t thread;
+
+    slow_file(slow_hold);
+    if (__real_pthread_create(&thread, NULL, slow_let_go, (void *)(intptr_t)ms) != 0)
+        exit(2);
+    return thread;
+}
+
+/* How many opens have begun ("o"), or devices were closed ("x"), since the
+ * notes were last emptied. */
+static int
+slow_lived(char mark)
+{
+    char notes[256];
+    FILE *f = fopen(slow_lives, "r");
+    size_t n = f ? fread(notes, 1, sizeof(notes), f) : 0, k;
+    int count = 0;
+
+    for (k = 0; k < n; k++)
+        count += notes[k] == mark;
+    if (f)
+        fclose(f);
+    return count;
+}
+
+/* A stream as Soloist makes one: connected paused. */
+static pa_stream *
+slow_stream(pa_context *context, const char *name, int64_t *took)
+{
+    pa_sample_spec spec = {PA_SAMPLE_S16LE, 48000, 2};
+    pa_stream *stream = pa_stream_new(context, name, &spec, NULL);
+    int64_t from = slow_now();
+
+    check(name, pa_stream_connect_playback(stream, NULL, NULL, PA_STREAM_START_CORKED, NULL, NULL), 0);
+    *took = slow_now() - from;
+    return stream;
+}
+
+static void
+slow_write(pa_stream *stream, const char *name)
+{
+    check(name, pa_stream_write(stream, slow_samples, sizeof(slow_samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+}
+
+/* Waits for the lock as any call of the client does. */
+static int64_t
+slow_lock(pa_threaded_mainloop *mainloop)
+{
+    int64_t from = slow_now();
+
+    pa_threaded_mainloop_lock(mainloop);
+    return slow_now() - from;
+}
+
+static void
+slow_begin(void)
+{
+    closes_done();
+    check("slow open: the notes are emptied", truncate(slow_lives, 0), 0);
+}
+
+static void
+slow_end(pa_threaded_mainloop *mainloop, pa_stream *stream)
+{
+    pa_threaded_mainloop_lock(mainloop);
+    check("slow open: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    pa_threaded_mainloop_unlock(mainloop);
+    closes_done();
+}
+
+/* Waits until the stream has a device, or has none, three seconds at most. */
+static int
+slow_device(pa_threaded_mainloop *mainloop, pa_stream *stream, int wanted)
+{
+    int waited, has = !wanted;
+
+    for (waited = 0; has != wanted && waited < 3000; waited += 20)
+    {
+        slow_sleep(20);
+        pa_threaded_mainloop_lock(mainloop);
+        has = stream->pcm != NULL;
+        pa_threaded_mainloop_unlock(mainloop);
+    }
+    return has;
+}
+
+static int
+slow_open(const char *module)
+{
+    char dir[] = "/tmp/shim-slow-open-XXXXXX", text[1400];
+    pa_threaded_mainloop *mainloop;
+    pa_context *context;
+    pa_stream *stream, *next;
+    pthread_t holder;
+    int64_t took;
+    int state = -1, waited;
+
+    if (!mkdtemp(dir))
+        return 2;
+    snprintf(slow_hold, sizeof(slow_hold), "%s/hold", dir);
+    snprintf(slow_busy, sizeof(slow_busy), "%s/busy", dir);
+    snprintf(slow_lives, sizeof(slow_lives), "%s/lives", dir);
+    snprintf(slow_yield, sizeof(slow_yield), "%s/yield", dir);
+    slow_file(slow_lives);
+    setenv("APULSE_DIAG", "1", 1);
+    unsetenv("APULSE_YIELD_PATH");
+    check("slow open: the test device is added", add_device(module), 0);
+    snprintf(text, sizeof(text),
+             "pcm.slow48 { type shim_fixed  rate 48000  period 1024  periods 8"
+             "  open_waits_for \"%s\"  busy_while \"%s\"  lives_noted_in \"%s\" }\n",
+             slow_hold, slow_busy, slow_lives);
+    check("slow open: the device is added", add_config(text), 0);
+    setenv("APULSE_PLAYBACK_DEVICE", "plug:slow48", 1);
+    mainloop = pa_threaded_mainloop_new();
+    context = pa_context_new(pa_threaded_mainloop_get_api(mainloop), "slow-open");
+    check("slow open: the loop runs", pa_threaded_mainloop_start(mainloop), 0);
+
+    /* An open of 200 ms is over when the connect returns. */
+    setenv("APULSE_YIELD_PATH", slow_yield, 1);
+    holder = slow_hold_open(200);
+    pa_threaded_mainloop_lock(mainloop);
+    stream = slow_stream(context, "quick: connect", &took);
+    check("quick: the connect gives the stream its device", stream->pcm != NULL, 1);
+    pa_threaded_mainloop_unlock(mainloop);
+    pthread_join(holder, NULL);
+    slow_end(mainloop, stream);
+    check("quick: opened once", slow_lived('o'), 1);
+    check("quick: closed once", slow_lived('x'), 1);
+
+    /* The card is tried at a connect, as it is with a hand-over file named,
+     * and the stream is filled and told to play before the open is back. */
+    slow_begin();
+    holder = slow_hold_open(SLOW_OPEN_MS);
+    pa_threaded_mainloop_lock(mainloop);
+    stream = slow_stream(context, "connect: connect", &took);
+    check("connect: it does not wait for the open", took < SLOW_CALL_MS, 1);
+    check("connect: no device yet", stream->pcm != NULL, 0);
+    slow_write(stream, "connect: write");
+    pa_operation_unref(pa_stream_cork(stream, 0, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    check("connect: the device took what was written",
+          taken_by_the_device(mainloop, stream, &state), 0);
+    check("connect: the device runs", state, SND_PCM_STATE_RUNNING);
+    pthread_join(holder, NULL);
+    check("connect: opened once", slow_lived('o'), 1);
+    slow_end(mainloop, stream);
+    check("connect: closed once", slow_lived('x'), 1);
+
+    /* The word to play is the try, on the loop's own thread. */
+    slow_begin();
+    unsetenv("APULSE_YIELD_PATH");
+    pa_threaded_mainloop_lock(mainloop);
+    stream = slow_stream(context, "play: connect", &took);
+    slow_write(stream, "play: write");
+    holder = slow_hold_open(SLOW_OPEN_MS);
+    pa_operation_unref(pa_stream_cork(stream, 0, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    slow_sleep(50);
+    check("play: the open is on its way", slow_lived('o'), 1);
+    check("play: the client has the lock meanwhile", slow_lock(mainloop) < SLOW_CALL_MS, 1);
+    check("play: no device yet", stream->pcm != NULL, 0);
+    pa_threaded_mainloop_unlock(mainloop);
+    check("play: the device took what was written",
+          taken_by_the_device(mainloop, stream, &state), 0);
+    check("play: the device runs", state, SND_PCM_STATE_RUNNING);
+    pthread_join(holder, NULL);
+    check("play: opened once", slow_lived('o'), 1);
+    slow_end(mainloop, stream);
+    check("play: closed once", slow_lived('x'), 1);
+
+    /* Paused before the open is back: the device is kept, not started, as
+     * that of a paused stream is, and the word to play finds it open. */
+    slow_begin();
+    pa_threaded_mainloop_lock(mainloop);
+    stream = slow_stream(context, "paused: connect", &took);
+    slow_write(stream, "paused: write");
+    holder = slow_hold_open(SLOW_OPEN_MS);
+    pa_operation_unref(pa_stream_cork(stream, 0, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    slow_sleep(50);
+    pa_threaded_mainloop_lock(mainloop);
+    pa_operation_unref(pa_stream_cork(stream, 1, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    check("paused: the device comes", slow_device(mainloop, stream, 1), 1);
+    pthread_join(holder, NULL);
+    slow_sleep(100);
+    pa_threaded_mainloop_lock(mainloop);
+    check("paused: the device is not started",
+          stream->pcm ? (int)snd_pcm_state(stream->pcm) : -1, SND_PCM_STATE_PREPARED);
+    check("paused: what was written is kept", ring_readable(stream->rb), sizeof(slow_samples));
+    pa_operation_unref(pa_stream_cork(stream, 0, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    check("paused: told to play, the device took it",
+          taken_by_the_device(mainloop, stream, &state), 0);
+    check("paused: opened once", slow_lived('o'), 1);
+    slow_end(mainloop, stream);
+
+    /* Disconnected before the open is back. The device goes as it comes,
+     * and the next stream's open waits until it has gone. */
+    slow_begin();
+    setenv("APULSE_YIELD_PATH", slow_yield, 1);
+    holder = slow_hold_open(SLOW_OPEN_MS);
+    pa_threaded_mainloop_lock(mainloop);
+    stream = slow_stream(context, "gone: connect", &took);
+    check("gone: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    next = slow_stream(context, "gone: the next stream connects", &took);
+    check("gone: the next stream's connect does not wait either", took < SLOW_CALL_MS, 1);
+    check("gone: and it has no device yet", next->pcm != NULL, 0);
+    check("gone: no second open beside the first", slow_lived('o'), 1);
+    slow_write(next, "gone: the next stream is written to");
+    pa_operation_unref(pa_stream_cork(next, 0, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    check("gone: the next stream's device took it",
+          taken_by_the_device(mainloop, next, &state), 0);
+    pthread_join(holder, NULL);
+    check("gone: each stream's open was made", slow_lived('o'), 2);
+    check("gone: the first device was closed", slow_lived('x'), 1);
+    slow_end(mainloop, next);
+    check("gone: and so was the second", slow_lived('x'), 2);
+
+    /* The card is asked back before the open is back: it is not kept, and
+     * the stream has it again when the file is gone. */
+    slow_begin();
+    holder = slow_hold_open(SLOW_OPEN_MS);
+    pa_threaded_mainloop_lock(mainloop);
+    stream = slow_stream(context, "handed over: connect", &took);
+    pa_operation_unref(pa_stream_cork(stream, 0, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    slow_file(slow_yield);
+    pthread_join(holder, NULL);
+    for (waited = 0; slow_lived('x') == 0 && waited < 3000; waited += 20)
+        slow_sleep(20);
+    check("handed over: the device is given back", slow_lived('x'), 1);
+    pa_threaded_mainloop_lock(mainloop);
+    check("handed over: the stream has none", stream->pcm != NULL, 0);
+    pa_threaded_mainloop_unlock(mainloop);
+    check("handed over: the file goes", unlink(slow_yield), 0);
+    check("handed over: the stream has a device again", slow_device(mainloop, stream, 1), 1);
+    pa_threaded_mainloop_lock(mainloop);
+    slow_write(stream, "handed over: write");
+    pa_threaded_mainloop_unlock(mainloop);
+    check("handed over: the device took it", taken_by_the_device(mainloop, stream, &state), 0);
+    check("handed over: opened twice", slow_lived('o'), 2);
+    slow_end(mainloop, stream);
+
+    /* The open takes long and then finds the card held: the stream waits for
+     * it as for any card that is held. */
+    slow_begin();
+    unsetenv("APULSE_YIELD_PATH");
+    slow_file(slow_busy);
+    holder = slow_hold_open(SLOW_OPEN_MS);
+    pa_threaded_mainloop_lock(mainloop);
+    stream = slow_stream(context, "held: connect", &took);
+    slow_write(stream, "held: write");
+    pa_operation_unref(pa_stream_cork(stream, 0, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    pthread_join(holder, NULL);
+    for (waited = 0; slow_lived('o') < 2 && waited < 3000; waited += 20)
+        slow_sleep(20);
+    pa_threaded_mainloop_lock(mainloop);
+    check("held: the card is known to be held", stream->card_busy, 1);
+    check("held: the stream has no device", stream->pcm != NULL, 0);
+    pa_threaded_mainloop_unlock(mainloop);
+    check("held: the card is let go", unlink(slow_busy), 0);
+    check("held: the device took what was written",
+          taken_by_the_device(mainloop, stream, &state), 0);
+    slow_end(mainloop, stream);
+
+    /* With no thread to be had the open is made where it is asked for. */
+    slow_begin();
+    setenv("APULSE_YIELD_PATH", slow_yield, 1);
+    pa_threaded_mainloop_lock(mainloop);
+    threads_refused = 1;
+    stream = slow_stream(context, "no thread: connect", &took);
+    threads_refused = 0;
+    check("no thread: the stream has its device", stream->pcm != NULL, 1);
+    pa_threaded_mainloop_unlock(mainloop);
+    slow_end(mainloop, stream);
+    check("no thread: closed", slow_lived('x'), 1);
+
+    /* The client ends its audio while an open is on its way: the loop stops,
+     * everything is let go of, and the device goes as it comes. */
+    slow_begin();
+    unsetenv("APULSE_YIELD_PATH");
+    pa_threaded_mainloop_lock(mainloop);
+    stream = slow_stream(context, "stopped: connect", &took);
+    holder = slow_hold_open(3000);
+    pa_operation_unref(pa_stream_cork(stream, 0, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    slow_sleep(50);
+    took = slow_now();
+    pa_threaded_mainloop_stop(mainloop);
+    check("stopped: the loop stops meanwhile", slow_now() - took < SLOW_CALL_MS, 1);
+    check("stopped: disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    pa_context_unref(context);
+    pa_threaded_mainloop_free(mainloop);
+    check("stopped: the open is still on its way", slow_lived('x'), 0);
+    pthread_join(holder, NULL);
+    closes_done();
+    check("stopped: the device was closed", slow_lived('x'), 1);
+
+    snd_config_update_free_global();
+    unlink(slow_lives);
+    rmdir(dir);
+    printf("open slow-open: %u checks, %u failures\n", checks, failures);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -1937,6 +2321,8 @@ int main(int argc, char **argv)
 
     if (argc == 3 && !strcmp(argv[2], "failing-hook"))
         return failing_hook(argv[1]);
+    if (argc == 3 && !strcmp(argv[2], "slow-open"))
+        return slow_open(argv[1]);
     if (argc != 2)
         return 2;
     /* The library writes its lines only with this set, and reads it once. */

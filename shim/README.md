@@ -438,6 +438,8 @@ Every line the library can print:
 | `pcm wait DEV holder=NAME` | the card is busy; retrying; `NAME` is the process holding it. With a hand-over file named it is also written when Soloist connects a paused stream and the card is found held: that try is the only one until Soloist tells the stream to play |
 | `pcm wait DEV: the hand-over file PATH is there` | Soloist wants to play and the hand-over file keeps the card closed; written once for each wait; the library looks for the file every 50 ms |
 | `pcm wait DEV: an earlier close of the device has not returned` | the library closed the device (a hand-over, a device that died, a disconnect) and that close has not come back after seven waits; no device is opened until it has, and the open goes on being tried every 800 ms; written once for each wait |
+| `pcm open DEV takes long, the client is not kept waiting for it` | the open has not come back after half a second and goes on by itself; Soloist's calls are answered meanwhile, and the stream is given the device when it comes: `pcm open`, or one of the lines below, then follows |
+| `pcm open DEV given up, the card is asked back` | the hand-over file appeared before such an open had come back; the device is closed as it comes, and opened again when the file is gone and Soloist plays |
 | `pcm open DEV failed: Device or resource busy holder=NAME` | still busy after seven retries; retrying every 800 ms |
 | `pcm open DEV failed: ERR (ALSA: TEXT)` | ALSA did not open the device string; `ERR` is its error and `TEXT` the first thing ALSA said about it, when it said anything; written once for as long as the error is the same; the library keeps retrying |
 | `pcm open DEV failed: WHAT (rate=R channels=C client_fmt=F)` | the device was opened and refused what Soloist plays, which is in the brackets; `WHAT` is the part refused: `the sample format is refused`, `the rate is refused`, `the channels are refused`, `no period is accepted`, `no buffer is accepted`, `the parameters are refused`, `the device is not prepared`, or `out of memory`; written once until the device has been open again; the library keeps retrying |
@@ -748,7 +750,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Twenty-six tests. Nineteen use controlled ALSA responses without opening
+Twenty-seven tests. Nineteen use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -911,6 +913,19 @@ hook whose module cannot be loaded, as PulseAudio's cannot in Soloist's
 process where its ALSA plug-ins are installed. The first open of the
 process succeeds, what ALSA said of the hook is written once, and the
 next open says nothing of it.
+
+Another, a process of its own as well, opens a device that answers when
+the test says so, with the loop running. An open that takes 200 ms is over
+when the connect returns. One that takes a second and a half keeps no call
+of the client waiting longer than the library's half second: at a connect,
+when the stream is told to play, and when the loop is stopped. The stream
+has the device when it comes, and plays what was written; a stream paused
+meanwhile has it, not started; the device of a stream that was disconnected
+is closed as it comes, and the next stream's open waits for that; so is the
+device of a stream whose card was asked back, which has it again when the
+file is gone; a card that is found held at the end of such an open is waited
+for as any other; and without a thread to be had the open is made in the
+call.
 
 Five use the built library and only the calls a client makes, each in a
 process of its own: the threaded loop is stopped while another thread has

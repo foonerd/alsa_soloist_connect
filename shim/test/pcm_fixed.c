@@ -45,6 +45,13 @@
  * refusals_counted_in
  *          a path; one byte is added to the file of that name each time
  *          the device refuses to say what its descriptors report
+ * open_waits_for
+ *          a path; the open of the device does not return for as long as a
+ *          file of that name is there, as that of a device does that waits
+ *          for a far end to answer
+ * lives_noted_in
+ *          a path; an "o" is added to the file of that name when an open of
+ *          the device begins, and an "x" when the device has been closed
  *
  * Two channels of S16.
  */
@@ -66,6 +73,7 @@ struct fixed {
     char *hangs_up_when;
     char *prepares_counted_in;
     char *refusals_counted_in;
+    char *lives_noted_in;
     int far_end;
     int second;
     int quiet;
@@ -76,15 +84,31 @@ struct fixed {
 #define FIXED_SECOND_ASKS (POLLIN | POLLERR | POLLNVAL)
 
 static void
-fixed_counted(const char *path)
+fixed_noted(const char *path, const char *mark)
 {
     int fd;
 
     if (path && (fd = open(path, O_WRONLY | O_APPEND | O_CLOEXEC)) >= 0)
     {
-        (void)!write(fd, "c", 1);
+        (void)!write(fd, mark, 1);
         close(fd);
     }
+}
+
+static void
+fixed_counted(const char *path)
+{
+    fixed_noted(path, "c");
+}
+
+/* Waits for as long as a file of that name is there. */
+static void
+fixed_waits_for(const char *path)
+{
+    const struct timespec step = {0, 10 * 1000 * 1000};
+
+    while (path && access(path, F_OK) == 0)
+        nanosleep(&step, NULL);
 }
 
 /*
@@ -242,6 +266,7 @@ fixed_free(struct fixed *f)
     free(f->hangs_up_when);
     free(f->prepares_counted_in);
     free(f->refusals_counted_in);
+    free(f->lives_noted_in);
     free(f);
 }
 
@@ -249,12 +274,11 @@ static int
 fixed_close(snd_pcm_ioplug_t *io)
 {
     struct fixed *f = io->private_data;
-    const struct timespec step = {0, 10 * 1000 * 1000};
 
-    while (f->close_waits_for && access(f->close_waits_for, F_OK) == 0)
-        nanosleep(&step, NULL);
+    fixed_waits_for(f->close_waits_for);
     if (io->poll_fd >= 0)
         close(io->poll_fd);
+    fixed_noted(f->lives_noted_in, "x");
     fixed_free(f);
     return 0;
 }
@@ -316,6 +340,7 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
     const char *close_waits_for = NULL, *busy_while = NULL;
     const char *hangs_up_when = NULL, *prepares_counted_in = NULL;
     const char *refusals_counted_in = NULL;
+    const char *open_waits_for = NULL, *lives_noted_in = NULL;
     struct fixed *f;
     int ends[2];
     int err;
@@ -349,6 +374,10 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
             continue;
         if (!strcmp(id, "refusals_counted_in") && snd_config_get_string(n, &refusals_counted_in) == 0)
             continue;
+        if (!strcmp(id, "open_waits_for") && snd_config_get_string(n, &open_waits_for) == 0)
+            continue;
+        if (!strcmp(id, "lives_noted_in") && snd_config_get_string(n, &lives_noted_in) == 0)
+            continue;
         SNDERR("shim_fixed: unknown or malformed field %s", id);
         return -EINVAL;
     }
@@ -360,6 +389,8 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
         return -EINVAL;
     if (descriptors < 1 || descriptors > 2 || (descriptors == 2 && quiet))
         return -EINVAL;
+    fixed_noted(lives_noted_in, "o");
+    fixed_waits_for(open_waits_for);
     if (busy_while && access(busy_while, F_OK) == 0)
         return -EBUSY;
 
@@ -371,7 +402,8 @@ SND_PCM_PLUGIN_DEFINE_FUNC(shim_fixed)
     if ((close_waits_for && !(f->close_waits_for = strdup(close_waits_for))) ||
         (hangs_up_when && !(f->hangs_up_when = strdup(hangs_up_when))) ||
         (prepares_counted_in && !(f->prepares_counted_in = strdup(prepares_counted_in))) ||
-        (refusals_counted_in && !(f->refusals_counted_in = strdup(refusals_counted_in))))
+        (refusals_counted_in && !(f->refusals_counted_in = strdup(refusals_counted_in))) ||
+        (lives_noted_in && !(f->lives_noted_in = strdup(lives_noted_in))))
     {
         fixed_free(f);
         return -ENOMEM;
