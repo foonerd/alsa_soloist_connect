@@ -3340,6 +3340,46 @@ ran_empty_cases(pa_context *context)
     check("fed silence: nothing of a device that was given nothing", lines_with(said, "pcm ran empty"), 0);
     ran_empty_end(context, stream);
 
+    /* The client had written nothing more, and writes again while the
+     * device still plays what it holds: the feeding has begun again in
+     * time. The device takes nothing yet, having no room, and runs empty
+     * before the library has written to it: that is the library's
+     * lateness, with the client's audio held. */
+    stream = ran_empty_stream(context, "ran empty: refilled in time");
+    pcm_avail = 1024;
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("refilled in time: the library held nothing", ring_readable(stream->rb), 0);
+    pcm_avail = 0;
+    keep_begin(context);
+    check("refilled in time: the write", pa_stream_write(stream, dead_piece, piece, NULL, 0, PA_SEEK_RELATIVE), 0);
+    keep_end(context);
+    run_deferred(context);
+    device_ran_empty();
+    said = found_by_the_poll(context, stream);
+    check("refilled in time: an underrun, with what was held",
+          lines_with(said, "pcm underrun: the device ran empty while the library was feeding it (ring=16384 bytes, paused=0)"), 1);
+    check("refilled in time: not the client's", lines_with(said, "pcm ran empty"), 0);
+    ran_empty_end(context, stream);
+
+    /* Paused and flushed, then filled and told to play while the device
+     * still plays what it holds: the same. Empty after that, it was not
+     * the pause. */
+    stream = ran_empty_stream(context, "ran empty: told to play in time");
+    run_operation(stream, cork_run, 1);
+    run_operation(stream, flush_run, 0);
+    pcm_avail = 0;
+    check("told to play in time: the fill", pa_stream_write(stream, dead_piece, piece, NULL, 0, PA_SEEK_RELATIVE), 0);
+    keep_begin(context);
+    run_operation(stream, cork_run, 0);
+    keep_end(context);
+    run_deferred(context);
+    device_ran_empty();
+    said = found_by_the_poll(context, stream);
+    check("told to play in time: an underrun, with what was held",
+          lines_with(said, "pcm underrun: the device ran empty while the library was feeding it (ring=16384 bytes, paused=0)"), 1);
+    check("told to play in time: not the pause", lines_with(said, "pcm ran empty"), 0);
+    ran_empty_end(context, stream);
+
     /* A device in another error has not run empty, and nothing is said of
      * that: the poll's line names its state. */
     stream = ran_empty_stream(context, "ran empty: another error");

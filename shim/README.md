@@ -448,8 +448,8 @@ Every line the library can print:
 | `ring dry, pcm STATE delay=D wait=Wms` | Soloist stopped supplying audio; the card still holds `D` frames (`-1`: it would not say); the library looks again in `W` ms |
 | `underflow after N ms, pcm STATE delay=D` | the dry spell was real; Soloist has been told, once, `N` ms after the ring ran dry |
 | `poll error, pcm XRUN` | the card ran empty and its descriptor reported it; recovered with one prepare, position held. The line that follows says why it ran empty |
-| `pcm ran empty: the stream was paused and flushed, the device was given nothing more` | by design, and nothing is lost. After a pause with a flush (playback moved to another player, a seek, a track change) the library gives the card nothing more; the card plays out what it holds and stops. Written when the card is found empty, which may be only when the stream is told to play again |
-| `pcm ran empty: the client had written nothing more for it` | Soloist gave nothing more to play, and the card played out the last of what the library held: the end of a playlist, a stall on Soloist's side, a flush of a stream that plays. Also written when Soloist writes again before the card is found empty |
+| `pcm ran empty: the stream was paused and flushed, the device was given nothing more` | by design, and nothing is lost. After a pause with a flush (playback moved to another player, a seek, a track change) the library gives the card nothing more; the card plays out what it holds and stops. Written when the card is found empty, which may be only when the stream is told to play again. A stream that is told to play while the card still plays is fed again in time, and a card that runs empty after that is an underrun |
+| `pcm ran empty: the client had written nothing more for it` | Soloist gave nothing more to play, and the card played out the last of what the library held: the end of a playlist, a stall on Soloist's side, a flush of a stream that plays. Also written when Soloist writes again only after the card has run empty, though the card is found empty later |
 | `pcm underrun: the device ran empty while the library was feeding it (ring=N bytes, paused=P)` | an underrun. The library held `N` bytes for the card, or with `paused=1` was giving it the silence of a paused stream, and the card ran empty all the same: the library's thread did not get to write in time. Of the three this is the one that tells of a player that does not keep up |
 | `avail ERR` / `writei ERR, avail=N` | an ALSA error on the I/O path; recovered with one prepare. `avail Broken pipe` is the card found run dry, and nothing is wrong: it is written at the end of a playlist, with the `underflow` line, and when a stream that was emptied (a seek, a track change) stayed paused for longer than the card holds audio and is then told to play. The card is prepared and the next audio plays. The line that follows says why the card ran empty |
 | `pcm prepared, its descriptor still in error` | the prepare succeeded and the card's descriptor reports an error all the same: the far end of the device has gone. The handle is dead; `pcm dead, reopen scheduled` follows |
@@ -566,7 +566,10 @@ rely on is the same for both.
   device was given nothing more, the client had written nothing more,
   or the device ran empty while the library was feeding it. The reason
   is the last thing the library did before the device was found empty,
-  and it stands until the device takes frames again.
+  and it stands until the device takes frames again. It also ends when
+  the client writes again, or tells the stream to play, while the device
+  still plays what it holds: the feeding has begun again in time, and a
+  device that runs empty after that is an underrun.
   After the prepare the descriptor is asked once more. One that reports
   an error all the same is not the descriptor of a device that ran and
   stopped: the device is dead, closed, and opened again by the stream's
@@ -838,7 +841,9 @@ an audio device:
   the client, also when it writes again before the device is found, and
   after a flush of a stream that plays; an underrun with audio held, and
   one of a paused stream that was fed silence; the reason gone once the
-  device has taken frames; nothing said of a device in another error);
+  device has taken frames, and once the client has written again or
+  told the stream to play while the device still played; nothing said
+  of a device in another error);
 - what the loop tells an event that was turned off after the poll, with
   the loop running as it runs under Soloist (a stream that is paused and
   flushed by calls made while the loop was in the poll that found its

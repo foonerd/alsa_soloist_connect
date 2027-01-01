@@ -250,9 +250,11 @@ stream_descriptor_error(pa_stream *s)
  * ran empty all the same: an underrun.
  *
  * The reason stands from the moment the library stops giving until the
- * device takes frames again, and not for as long as the stream is in the
- * state that made it. A device may be found empty only when it is next
- * asked for room, and by then the stream plays again and holds audio.
+ * device takes frames again, or until the feeding begins again while the
+ * device still plays (stream_output_on), and not for as long as the stream
+ * is in the state that made it. A device may be found empty only when it
+ * is next asked for room, and by then the stream plays again and holds
+ * audio.
  */
 #define UNFED_PAUSED 1
 #define UNFED_CLIENT 2
@@ -1411,10 +1413,23 @@ stream_first_write(pa_stream *s)
 /*
  * The stream plays and may have audio for the device: the device is asked
  * to say when it has room, and one that has not started is not waited for.
+ *
+ * A reason why the device was left with nothing more to play ends here
+ * when the feeding begins again in time: the library holds audio for the
+ * device, and the device, asked, still plays what it has. Empty after
+ * that, it is the library that came late. A device that has run empty by
+ * now, or does not say, keeps the reason: the client's write, or the word
+ * to play, came too late for it.
  */
 static void
 stream_output_on(pa_stream *s)
 {
+    size_t fs = shim_frame_size(&s->ss);
+
+    if (s->unfed && s->pcm && s->rb && fs && ring_readable(s->rb) >= fs &&
+        snd_pcm_avail(s->pcm) >= 0 &&
+        snd_pcm_state(s->pcm) == SND_PCM_STATE_RUNNING)
+        s->unfed = 0;
     shim_stream_set_output(s, 1);
     stream_first_write(s);
 }
