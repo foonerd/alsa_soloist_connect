@@ -37,6 +37,7 @@ All notable changes to the Soloist ALSA shim, `libpulse.so.0` for Spotify Solois
 - **A release can be built again later.** The build image and the compiler were whatever Debian 12 had on the day, so the same source could give other bytes a month later. Both are of one day now, named in `docker/`.
 - **All three architectures are tested at every change.** The repository's own checks built and tested the 64-bit PC library alone; the two for ARM were tested when a release was already tagged.
 - **The library's threads have names.** In a list of a program's threads they were called like the program. They are `shim-loop`, `shim-open`, `shim-close` and `shim-key` now. A field that was written and never read is gone.
+- **An error is called what it is.** `pa_strerror` answered "error" to every number, 0 included, so a log that Soloist writes after a refused call did not say why it was refused. Each of the 27 numbers has its own text now.
 
 ## [0.2.16] - 2027-01-01
 

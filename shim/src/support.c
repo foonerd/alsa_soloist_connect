@@ -695,9 +695,45 @@ SHIM_EXPORT
 const char *
 pa_strerror(int error)
 {
-    (void)error;
+    static const char *const texts[PA_ERR_MAX] = {
+        [PA_OK] = "OK",
+        [PA_ERR_ACCESS] = "No permission",
+        [PA_ERR_COMMAND] = "Command not known",
+        [PA_ERR_INVALID] = "Argument not valid",
+        [PA_ERR_EXIST] = "Exists already",
+        [PA_ERR_NOENTITY] = "Does not exist",
+        [PA_ERR_CONNECTIONREFUSED] = "Connection refused",
+        [PA_ERR_PROTOCOL] = "Protocol violated",
+        [PA_ERR_TIMEOUT] = "Timed out",
+        [PA_ERR_AUTHKEY] = "No authentication key",
+        [PA_ERR_INTERNAL] = "Internal error",
+        [PA_ERR_CONNECTIONTERMINATED] = "Connection ended",
+        [PA_ERR_KILLED] = "Killed by another",
+        [PA_ERR_INVALIDSERVER] = "Server not valid",
+        [PA_ERR_MODINITFAILED] = "Module did not start",
+        [PA_ERR_BADSTATE] = "Not possible in this state",
+        [PA_ERR_NODATA] = "No data yet",
+        [PA_ERR_VERSION] = "Protocol version not supported",
+        [PA_ERR_TOOLARGE] = "Too large",
+        [PA_ERR_NOTSUPPORTED] = "Not supported",
+        [PA_ERR_UNKNOWN] = "Error not known",
+        [PA_ERR_NOEXTENSION] = "No such extension",
+        [PA_ERR_OBSOLETE] = "No longer supported",
+        [PA_ERR_NOTIMPLEMENTED] = "Not implemented",
+        [PA_ERR_FORKED] = "Not possible in a forked process",
+        [PA_ERR_IO] = "Input or output failed",
+        [PA_ERR_BUSY] = "Device busy",
+    };
+
     shim_api_hot("pa_strerror");
-    return "error";
+    /* Calls return an error as a negative number. */
+    if (error < 0 && error > -PA_ERR_MAX)
+        error = -error;
+    /* A PulseAudio library has no text for a number that is no error; a
+     * client that writes it all the same is not ended by it here. */
+    if (error < 0 || error >= PA_ERR_MAX)
+        error = PA_ERR_UNKNOWN;
+    return texts[error];
 }
 
 SHIM_EXPORT

@@ -20,6 +20,7 @@
  *                                 starts, and what a copy of the client may
  *                                 do
  *   shim_loop_test thread-names   what the library's threads are called
+ *   shim_loop_test error-texts    what each error is called
  *
  * All but stop-own and unlock-other, which are calls a PulseAudio library
  * does not allow, give the same answers with such a library.
@@ -30,6 +31,7 @@
 
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <pthread.h>
 #include <semaphore.h>
 #include <signal.h>
@@ -542,6 +544,39 @@ thread_names(void)
         fclose(f);
 }
 
+/* A client writes the text of an error to its log. Each error has one of its
+ * own, and a number that is no error has one too, so that no client is given
+ * nothing to write. */
+static void
+error_texts(void)
+{
+    const char *texts[PA_ERR_MAX], *other;
+    char name[64];
+    int k, l;
+
+    check("no error is called OK", strcmp(pa_strerror(PA_OK), "OK"), 0);
+    for (k = 0; k < PA_ERR_MAX; k++) {
+        texts[k] = pa_strerror(k);
+        snprintf(name, sizeof(name), "error %d has a text", k);
+        check(name, texts[k] && texts[k][0], 1);
+        if (!texts[k])
+            return;
+        for (l = 0; l < k; l++) {
+            snprintf(name, sizeof(name), "error %d is not called like error %d", k, l);
+            check(name, strcmp(texts[k], texts[l]) != 0, 1);
+        }
+        snprintf(name, sizeof(name), "error %d as a call returns it", k);
+        check(name, strcmp(pa_strerror(-k), texts[k]), 0);
+    }
+    for (k = 0; k < 4; k++) {
+        static const int none[] = { PA_ERR_MAX, -PA_ERR_MAX, INT_MAX, INT_MIN };
+
+        other = pa_strerror(none[k]);
+        snprintf(name, sizeof(name), "%d, which is no error, has a text", none[k]);
+        check(name, other && other[0], 1);
+    }
+}
+
 int
 main(int argc, char **argv)
 {
@@ -560,6 +595,7 @@ main(int argc, char **argv)
         { "timer-once", timer_once },
         { "started", started },
         { "thread-names", thread_names },
+        { "error-texts", error_texts },
     };
     sigset_t waited;
     size_t i;
