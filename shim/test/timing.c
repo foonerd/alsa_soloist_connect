@@ -3070,6 +3070,11 @@ static int hold_fd = -1;
  * the turn of the error is over. */
 static int error_fd = -1;
 
+/* poll() itself fails for as long as this is set, as it does where the
+ * system is out of memory or the files it may look at are too few. */
+static int poll_fails;
+static int polls_failed;
+
 int __real_poll(struct pollfd *fds, nfds_t nfds, int timeout);
 
 int __wrap_poll(struct pollfd *fds, nfds_t nfds, int timeout)
@@ -3078,6 +3083,14 @@ int __wrap_poll(struct pollfd *fds, nfds_t nfds, int timeout)
     nfds_t k;
     int found, error;
 
+    if (__atomic_load_n(&poll_fails, __ATOMIC_ACQUIRE))
+    {
+        __atomic_add_fetch(&polls_failed, 1, __ATOMIC_RELAXED);
+        for (k = 0; k < nfds; k++)
+            fds[k].revents = POLLIN | POLLOUT;
+        errno = ENOMEM;
+        return -1;
+    }
     pthread_mutex_lock(&watch_lock);
     if (watch_on && !watch_fired)
     {
@@ -4311,6 +4324,48 @@ clock_set_cases(pa_threaded_mainloop *mainloop, pa_context *context)
     pa_threaded_mainloop_stop(mainloop);
 }
 
+static void
+poll_answered(pa_context *context, int success, void *userdata)
+{
+    (void)context;
+    (void)success;
+    (void)userdata;
+    clock_fired++;
+}
+
+/*
+ * A poll that fails is not made again at once, without end. What does not
+ * hang on it, the timers and the calls of the client, goes on, and so does
+ * everything when it succeeds again.
+ */
+static void
+poll_fails_cases(pa_threaded_mainloop *mainloop, pa_context *context)
+{
+    const struct timespec while_it_fails = {0, 400 * 1000000L}, after = {0, 200 * 1000000L};
+
+    check("poll fails: the loop starts", pa_threaded_mainloop_start(mainloop), 0);
+    __atomic_store_n(&poll_fails, 1, __ATOMIC_RELEASE);
+    pa_threaded_mainloop_lock(mainloop);
+    clock_fired = 0;
+    shim_after_ms(context->api, 100, clock_timer, NULL);
+    pa_operation_unref(pa_context_subscribe(context, PA_SUBSCRIPTION_MASK_ALL, poll_answered, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    nanosleep(&while_it_fails, NULL);
+    pa_threaded_mainloop_lock(mainloop);
+    check("poll fails: the timer and the call are made", clock_fired, 2);
+    pa_threaded_mainloop_unlock(mainloop);
+    check("poll fails: it is not asked without end", __atomic_load_n(&polls_failed, __ATOMIC_RELAXED) < 40, 1);
+    __atomic_store_n(&poll_fails, 0, __ATOMIC_RELEASE);
+    pa_threaded_mainloop_lock(mainloop);
+    pa_operation_unref(pa_context_subscribe(context, PA_SUBSCRIPTION_MASK_ALL, poll_answered, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    nanosleep(&after, NULL);
+    pa_threaded_mainloop_lock(mainloop);
+    check("poll fails: and then it goes on", clock_fired, 3);
+    pa_threaded_mainloop_unlock(mainloop);
+    pa_threaded_mainloop_stop(mainloop);
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -4374,6 +4429,8 @@ int main(int argc, char **argv)
         writes_cases(context);
     else if (argc == 2 && strcmp(argv[1], "clock-set") == 0)
         clock_set_cases(mainloop, context);
+    else if (argc == 2 && strcmp(argv[1], "poll-fails") == 0)
+        poll_fails_cases(mainloop, context);
     else
         return 2;
     pa_context_unref(context);

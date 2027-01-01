@@ -149,12 +149,10 @@ adjust_attr(pa_stream *s, const pa_buffer_attr *in)
 
         if (need < 72 * 1024)
             need = 72 * 1024;
-        if (!s->rb) {
+        if (!s->rb)
             s->rb = ring_new(need);
-        } else if (ring_capacity(s->rb) < need && ring_readable(s->rb) == 0) {
-            ring_free(s->rb);
-            s->rb = ring_new(need);
-        }
+        else
+            ring_grow(s->rb, need);
     }
 }
 
@@ -584,6 +582,17 @@ stream_dry_elapsed_ms(pa_stream *s)
     return (long)(now_ms() - s->dry_since);
 }
 
+/* The client is told that its stream has run dry, once in a dry spell. */
+static void
+stream_tell_underflow(pa_stream *s, snd_pcm_sframes_t delay)
+{
+    s->underflow_sent = 1;
+    shim_log("underflow after %ld ms, pcm %s delay=%ld\n", stream_dry_elapsed_ms(s),
+             snd_pcm_state_name(snd_pcm_state(s->pcm)), (long)delay);
+    if (s->underflow_cb)
+        s->underflow_cb(s, s->underflow_cb_userdata);
+}
+
 static void
 underflow_check(pa_mainloop_api *a, pa_time_event *e, const struct timeval *tv,
                 void *userdata)
@@ -617,13 +626,10 @@ underflow_check(pa_mainloop_api *a, pa_time_event *e, const struct timeval *tv,
         s->dry_last_delay = delay;
         s->dry_wait_ms = stream_delay_ms(s, delay) + SHIM_UNDERFLOW_MARGIN_MS;
         s->underflow_ev = shim_after_ms(s->c->api, s->dry_wait_ms, underflow_check, s);
-        return;
+        if (s->underflow_ev)
+            return;
     }
-    s->underflow_sent = 1;
-    shim_log("underflow after %ld ms, pcm %s delay=%ld\n", stream_dry_elapsed_ms(s),
-             snd_pcm_state_name(snd_pcm_state(s->pcm)), (long)delay);
-    if (s->underflow_cb)
-        s->underflow_cb(s, s->underflow_cb_userdata);
+    stream_tell_underflow(s, delay);
 }
 
 static void
@@ -646,6 +652,10 @@ stream_arm_underflow(pa_stream *s)
              snd_pcm_state_name(snd_pcm_state(s->pcm)), (long)delay,
              s->dry_wait_ms);
     s->underflow_ev = shim_after_ms(s->c->api, s->dry_wait_ms, underflow_check, s);
+    /* No memory for the wait: told early, for never told the client would
+     * wait for it for good. */
+    if (!s->underflow_ev)
+        stream_tell_underflow(s, delay);
 }
 
 static void
@@ -1115,6 +1125,7 @@ open_device(struct opening *o)
     snd_pcm_sw_params_t *sw;
     unsigned rate = o->ss.rate;
     int dir = 0;
+    int err;
 
     o->looked = stream_look_up_device(o->dev, o->looked_said, sizeof(o->looked_said));
     alsa_said[0] = '\0';
@@ -1129,9 +1140,15 @@ open_device(struct opening *o)
         return;
     }
 
-    snd_pcm_hw_params_malloc(&hw);
-    snd_pcm_hw_params_any(o->pcm, hw);
-    snd_pcm_hw_params_set_access(o->pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED);
+    o->refused = "out of memory";
+    if (snd_pcm_hw_params_malloc(&hw) < 0)
+        return;
+    o->refused = "the device offers nothing";
+    if (snd_pcm_hw_params_any(o->pcm, hw) < 0)
+        goto out;
+    o->refused = "interleaved samples are refused";
+    if (snd_pcm_hw_params_set_access(o->pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED) < 0)
+        goto out;
     o->refused = "the sample format is refused";
     if (set_app_format(o->pcm, hw, o->ss.format, &o->alsa_fmt) < 0)
         goto out;
@@ -1185,11 +1202,20 @@ open_device(struct opening *o)
     snd_pcm_hw_params_get_period_size(hw, &o->period, &dir);
     snd_pcm_hw_params_get_buffer_size(hw, &o->buffer);
 
-    snd_pcm_sw_params_malloc(&sw);
-    snd_pcm_sw_params_current(o->pcm, sw);
-    snd_pcm_sw_params_set_avail_min(o->pcm, sw, o->period);
-    snd_pcm_sw_params(o->pcm, sw);
-    snd_pcm_sw_params_free(sw);
+    /* How much room the device is to have before it says so. Without it the
+     * device goes by what it is set to itself, and plays. */
+    err = snd_pcm_sw_params_malloc(&sw);
+    if (err >= 0) {
+        err = snd_pcm_sw_params_current(o->pcm, sw);
+        if (err >= 0)
+            err = snd_pcm_sw_params_set_avail_min(o->pcm, sw, o->period);
+        if (err >= 0)
+            err = snd_pcm_sw_params(o->pcm, sw);
+        snd_pcm_sw_params_free(sw);
+    }
+    if (err < 0)
+        shim_log("pcm open %s: the device keeps its own wake-up: %s\n", o->dev,
+                 snd_strerror(err));
     o->refused = "the device is not prepared";
     if (device_prepare(o->pcm) < 0)
         goto out;
@@ -1418,8 +1444,12 @@ stream_take_opening(pa_stream *s)
     if (!fds)
         goto fail;
     nfds = snd_pcm_poll_descriptors(s->pcm, fds, (unsigned int)nfds);
-    if (nfds < 0)
-        nfds = 0;
+    /* Without a descriptor nothing ever says that the device has room. */
+    if (nfds <= 0) {
+        free(fds);
+        why = "it has no descriptor to wait for";
+        goto fail;
+    }
     s->ioe_events = PA_IO_EVENT_NULL;
     for (k = 0; k < nfds; k++) {
         if (fds[k].events & POLLIN)
@@ -1659,6 +1689,10 @@ shim_stream_schedule_acquire(pa_stream *s)
     if (s->acquire_attempts < 5)
         s->acquire_attempts++;
     s->acquire_ev = shim_after_ms(s->c->api, ms, acquire_retry, s);
+    /* No memory for the timer: the next write or the word to play is the
+     * try, and nothing is waited for that will not come. */
+    if (!s->acquire_ev)
+        s->reopen_wait = 0;
 }
 
 /*
@@ -1774,7 +1808,13 @@ stream_schedule_reopen(pa_stream *s)
         return;
     s->reopen_pending = 1;
     s->ref++;
-    shim_defer_held(s->c->api, reopen_defer, s, reopen_never_ran);
+    if (shim_defer_held(s->c->api, reopen_defer, s, reopen_never_ran))
+        return;
+    /* No memory for the call: the device reports its error again, and is
+     * taken away then. */
+    s->reopen_pending = 0;
+    s->reopen_due = 0;
+    s->ref--;
 }
 
 /*
@@ -1862,7 +1902,11 @@ stream_first_write(pa_stream *s)
         return;
     s->first_write_pending = 1;
     s->ref++;
-    shim_defer_held(s->c->api, first_write_defer, s, first_write_never_ran);
+    if (shim_defer_held(s->c->api, first_write_defer, s, first_write_never_ran))
+        return;
+    /* No memory for the call: the device says itself that it has room. */
+    s->first_write_pending = 0;
+    s->ref--;
 }
 
 /*
@@ -1892,9 +1936,12 @@ stream_output_on(pa_stream *s)
 void
 shim_stream_maybe_yield(pa_stream *s)
 {
-    if (!s || !s->pcm || !shim_yield_requested())
+    if (!s || !s->pcm)
         return;
-    stream_hand_over(s);
+    if (shim_yield_requested())
+        stream_hand_over(s);
+    else
+        stream_watch_yield(s); /* set already, unless there was no memory */
 }
 
 /*
@@ -2102,6 +2149,8 @@ stream_alloc(pa_context *c, const pa_sample_spec *ss)
     pa_stream *s = calloc(1, sizeof(*s));
     unsigned i;
 
+    if (!s)
+        return NULL;
     s->ref = 1;
     s->c = c;
     s->idx = (uint32_t)c->next_idx++;
@@ -2114,7 +2163,12 @@ stream_alloc(pa_context *c, const pa_sample_spec *ss)
         s->volume[i] = PA_VOLUME_NORM;
     stream_clock_reset(s);
     adjust_attr(s, NULL);
-    shim_context_add_stream(c, s);
+    if (!s->rb || !shim_context_add_stream(c, s)) {
+        ring_free(s->rb);
+        free(s);
+        c->error = PA_ERR_INTERNAL;
+        return NULL;
+    }
     c->ref++;
     return s;
 }
@@ -2284,12 +2338,13 @@ pa_stream_cork(pa_stream *s, int b, pa_stream_success_cb_t cb, void *userdata)
     pa_operation *op = shim_op_new(s->c->api, cork_run);
 
     shim_api("pa_stream_cork");
+    if (!op)
+        return NULL;
     op->s = s;
     op->idx = (uint32_t)b;
     op->cb = (void *)cb;
     op->userdata = userdata;
-    shim_op_launch(op);
-    return op;
+    return shim_op_launch(op);
 }
 
 static void
@@ -2378,11 +2433,12 @@ pa_stream_flush(pa_stream *s, pa_stream_success_cb_t cb, void *userdata)
     pa_operation *op = shim_op_new(s->c->api, flush_run);
 
     shim_api("pa_stream_flush");
+    if (!op)
+        return NULL;
     op->s = s;
     op->cb = (void *)cb;
     op->userdata = userdata;
-    shim_op_launch(op);
-    return op;
+    return shim_op_launch(op);
 }
 
 SHIM_EXPORT
@@ -2479,11 +2535,12 @@ pa_stream_update_timing_info(pa_stream *s, pa_stream_success_cb_t cb,
     pa_operation *op = shim_op_new(s->c->api, update_timing_run);
 
     shim_api_hot("pa_stream_update_timing_info");
+    if (!op)
+        return NULL;
     op->s = s;
     op->cb = (void *)cb;
     op->userdata = userdata;
-    shim_op_launch(op);
-    return op;
+    return shim_op_launch(op);
 }
 
 SHIM_EXPORT

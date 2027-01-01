@@ -37,19 +37,42 @@ shim_wakeup(pa_mainloop *m)
     while (n < 0 && errno == EINTR);
 }
 
+/*
+ * Makes room for so many in an array that has room for *room of them, and
+ * gives it back, or NULL where the memory is not to be had: the array is as
+ * it was then.
+ */
+static void *
+with_room(void *array, int *room, int wanted, size_t size)
+{
+    void *more;
+
+    if (wanted <= *room)
+        return array;
+    more = realloc(array, (size_t)wanted * size);
+    if (more)
+        *room = wanted;
+    return more;
+}
+
 static pa_io_event *
 api_io_new(pa_mainloop_api *a, int fd, pa_io_event_flags_t events,
            pa_io_event_cb_t cb, void *userdata)
 {
     pa_mainloop *m = a->userdata;
     pa_io_event *e = calloc(1, sizeof(*e));
+    pa_io_event **io = e ? with_room(m->io, &m->io_room, m->nio + 1, sizeof(*io)) : NULL;
 
+    if (!io) {
+        free(e);
+        return NULL;
+    }
     e->m = m;
     e->fd = fd;
     e->events = events;
     e->cb = cb;
     e->userdata = userdata;
-    m->io = realloc(m->io, (size_t)(m->nio + 1) * sizeof(*m->io));
+    m->io = io;
     m->io[m->nio++] = e;
     shim_wakeup(m);
     return e;
@@ -73,7 +96,7 @@ shim_io_new_pcm(pa_mainloop_api *a, snd_pcm_t *pcm, const struct pollfd *asks,
     if (nasks < 0)
         nasks = 0;
     e->asks = calloc((size_t)nasks + 1, sizeof(*e->asks));
-    io = e->asks ? realloc(m->io, (size_t)(m->nio + 1) * sizeof(*m->io)) : NULL;
+    io = e->asks ? with_room(m->io, &m->io_room, m->nio + 1, sizeof(*io)) : NULL;
     if (!io) {
         free(e->asks);
         free(e);
@@ -190,12 +213,17 @@ api_time_new(pa_mainloop_api *a, const struct timeval *tv,
 {
     pa_mainloop *m = a->userdata;
     pa_time_event *e = calloc(1, sizeof(*e));
+    pa_time_event **te = e ? with_room(m->te, &m->te_room, m->nte + 1, sizeof(*te)) : NULL;
 
+    if (!te) {
+        free(e);
+        return NULL;
+    }
     e->m = m;
     time_set(e, tv);
     e->cb = cb;
     e->userdata = userdata;
-    m->te = realloc(m->te, (size_t)(m->nte + 1) * sizeof(*m->te));
+    m->te = te;
     m->te[m->nte++] = e;
     shim_wakeup(m);
     return e;
@@ -227,12 +255,17 @@ api_defer_new(pa_mainloop_api *a, pa_defer_event_cb_t cb, void *userdata)
 {
     pa_mainloop *m = a->userdata;
     pa_defer_event *e = calloc(1, sizeof(*e));
+    pa_defer_event **de = e ? with_room(m->de, &m->de_room, m->nde + 1, sizeof(*de)) : NULL;
 
+    if (!de) {
+        free(e);
+        return NULL;
+    }
     e->m = m;
     e->cb = cb;
     e->userdata = userdata;
     e->enabled = 1;
-    m->de = realloc(m->de, (size_t)(m->nde + 1) * sizeof(*m->de));
+    m->de = de;
     m->de[m->nde++] = e;
     shim_wakeup(m);
     return e;
@@ -336,31 +369,46 @@ defer_registered(pa_mainloop *m, pa_defer_event *e)
 static void
 dispatch_defers(pa_mainloop *m)
 {
-    pa_defer_event **dsnap = NULL;
-    int i, nde;
+    const int nde = m->nde;
+    pa_defer_event **turn;
+    int i;
 
-    nde = m->nde;
-    if (nde > 0) {
-        dsnap = malloc((size_t)nde * sizeof(*dsnap));
-        if (dsnap)
-            memcpy(dsnap, m->de, (size_t)nde * sizeof(*dsnap));
-    }
+    if (nde == 0)
+        return;
+    turn = with_room(m->de_turn, &m->de_turn_room, nde, sizeof(*turn));
+    if (!turn)
+        return; /* they are called on a later turn */
+    m->de_turn = turn;
+    memcpy(turn, m->de, (size_t)nde * sizeof(*turn));
     m->in_dispatch = 1;
-    for (i = 0; i < nde && dsnap; i++) {
-        pa_defer_event *e = dsnap[i];
+    for (i = 0; i < nde; i++) {
+        pa_defer_event *e = turn[i];
 
         if (defer_registered(m, e) && e->enabled && e->cb)
             e->cb(&m->api, e, e->userdata);
     }
     dispatch_ends(m);
-    free(dsnap);
+}
+
+/* The loop cannot do its turn now, and does not try at once again. Others
+ * can have the lock meanwhile. */
+static void
+loop_rests(pa_mainloop *m)
+{
+    const struct timespec rest = {0, 25 * 1000000L};
+
+    if (m->poll_lock)
+        pthread_mutex_unlock(m->poll_lock);
+    nanosleep(&rest, NULL);
+    if (m->poll_lock)
+        pthread_mutex_lock(m->poll_lock);
 }
 
 static int
 mainloop_iterate(pa_mainloop *m, int block)
 {
     struct pollfd *fds;
-    pa_io_event **isnap = NULL;
+    pa_io_event **turn;
     int nfds, i, k, timeout, n, nio, err;
     int64_t now;
     int nte;
@@ -379,7 +427,17 @@ mainloop_iterate(pa_mainloop *m, int block)
     nfds = 1;
     for (i = 0; i < m->nio; i++)
         nfds += m->io[i]->pcm ? m->io[i]->nasks : 1;
-    fds = calloc((size_t)nfds, sizeof(*fds));
+    fds = with_room(m->fds, &m->fds_room, nfds, sizeof(*fds));
+    if (fds)
+        m->fds = fds;
+    turn = with_room(m->io_turn, &m->io_turn_room, m->nio, sizeof(*turn));
+    if (turn)
+        m->io_turn = turn;
+    if (!fds || (!turn && m->nio > 0)) {
+        loop_rests(m);
+        return 0;
+    }
+    memset(fds, 0, (size_t)nfds * sizeof(*fds));
     fds[0].fd = m->wakeup[0];
     fds[0].events = POLLIN;
     nfds = 1;
@@ -426,13 +484,24 @@ mainloop_iterate(pa_mainloop *m, int block)
         pthread_mutex_unlock(m->poll_lock);
     m->in_poll = 1;
     n = poll(fds, (nfds_t)nfds, timeout);
+    err = n < 0 ? errno : 0;
     m->in_poll = 0;
     if (m->poll_lock)
         pthread_mutex_lock(m->poll_lock);
 
-    if (n < 0 && errno != EINTR) {
-        free(fds);
-        return -1;
+    /* A poll that fails has said nothing of the descriptors. The timers and
+     * the calls that wait for the loop do not wait for it to succeed. */
+    if (err != 0) {
+        for (i = 0; i < nfds; i++)
+            fds[i].revents = 0;
+        if (err != EINTR) {
+            if (!m->poll_failed)
+                shim_log("mainloop poll of %d failed: %s\n", nfds, strerror(err));
+            m->poll_failed = 1;
+            loop_rests(m);
+        }
+    } else {
+        m->poll_failed = 0;
     }
 
     if (fds[0].revents & POLLIN) {
@@ -443,10 +512,8 @@ mainloop_iterate(pa_mainloop *m, int block)
     }
 
     dispatch_defers(m);
-    if (m->quit) {
-        free(fds);
+    if (m->quit)
         return -2;
-    }
 
     /* A timer that is made meanwhile is looked at on the next turn, due or
      * not: between two turns another thread can have the lock. */
@@ -465,14 +532,14 @@ mainloop_iterate(pa_mainloop *m, int block)
         }
     }
 
-    nio = m->nio;
-    if (nio > 0) {
-        isnap = malloc((size_t)nio * sizeof(*isnap));
-        memcpy(isnap, m->io, (size_t)nio * sizeof(*isnap));
-    }
+    /* An event that was made since the poll stands behind all that were
+     * polled, and is not told of this turn. */
+    nio = m->nio < m->io_turn_room ? m->nio : m->io_turn_room;
+    if (nio > 0)
+        memcpy(turn, m->io, (size_t)nio * sizeof(*turn));
     m->in_dispatch = 1;
     for (i = 0; i < nio; i++) {
-        pa_io_event *e = isnap[i];
+        pa_io_event *e = turn[i];
         unsigned short revents = 0;
         int asks;
 
@@ -534,9 +601,6 @@ mainloop_iterate(pa_mainloop *m, int block)
             e->cb(&m->api, e, e->fd, to_pa((int)revents), e->userdata);
     }
     dispatch_ends(m);
-    free(isnap);
-
-    free(fds);
     return n > 0 ? 1 : 0;
 }
 
@@ -558,15 +622,13 @@ SHIM_EXPORT
 pa_threaded_mainloop *
 pa_threaded_mainloop_new(void)
 {
-    pa_threaded_mainloop *tm;
-
-    shim_api("pa_threaded_mainloop_new");
-    tm = calloc(1, sizeof(*tm));
+    pa_threaded_mainloop *tm = calloc(1, sizeof(*tm));
     pa_mainloop *m = calloc(1, sizeof(*m));
     pthread_mutexattr_t attr;
 
+    shim_api("pa_threaded_mainloop_new");
     /* Not for a program that the client starts. */
-    if (pipe2(m->wakeup, O_NONBLOCK | O_CLOEXEC) < 0) {
+    if (!tm || !m || pipe2(m->wakeup, O_NONBLOCK | O_CLOEXEC) < 0) {
         free(m);
         free(tm);
         return NULL;
@@ -633,6 +695,9 @@ pa_threaded_mainloop_free(pa_threaded_mainloop *tm)
     for (i = 0; i < m->nde; i++)
         free(m->de[i]);
     free(m->de);
+    free(m->fds);
+    free(m->io_turn);
+    free(m->de_turn);
     close(m->wakeup[0]);
     close(m->wakeup[1]);
     free(m);
@@ -844,9 +909,10 @@ op_never_ran(void *userdata)
  * A call for the loop's next turn that holds something until it has been
  * made. Should the loop be freed before it made the call, let_go is called
  * in its place. Only this library's own loop does that: on a loop the
- * client brought, the call is deferred as any other.
+ * client brought, the call is deferred as any other. 0 when there is no
+ * memory for it: it will not be made.
  */
-void
+int
 shim_defer_held(pa_mainloop_api *api, pa_defer_event_cb_t cb, void *userdata,
                 void (*let_go)(void *userdata))
 {
@@ -854,19 +920,30 @@ shim_defer_held(pa_mainloop_api *api, pa_defer_event_cb_t cb, void *userdata,
 
     if (e && api->defer_new == api_defer_new)
         e->let_go = let_go;
+    return e != NULL;
 }
 
-void
+/* Gives the client its operation, or NULL when there is no memory for the
+ * call: the operation is gone then, and the client is not answered. */
+pa_operation *
 shim_op_launch(pa_operation *op)
 {
     if (!op || !op->api || !op->api->defer_new)
-        return;
+        return op;
     __atomic_add_fetch(&op->ref, 1, __ATOMIC_RELAXED);
     if (op->s)
         op->s->ref++;
     if (op->c)
         op->c->ref++;
-    shim_defer_held(op->api, op_defer, op, op_never_ran);
+    if (shim_defer_held(op->api, op_defer, op, op_never_ran))
+        return op;
+    if (op->s)
+        pa_stream_unref(op->s);
+    if (op->c)
+        pa_context_unref(op->c);
+    pa_operation_unref(op);
+    pa_operation_unref(op);
+    return NULL;
 }
 
 pa_time_event *

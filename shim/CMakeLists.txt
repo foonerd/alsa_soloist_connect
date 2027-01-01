@@ -104,6 +104,7 @@ if(BUILD_TESTING)
     add_test(NAME timing-full-ring COMMAND shim_timing_test full-ring)
     add_test(NAME timing-writes COMMAND shim_timing_test writes)
     add_test(NAME timing-clock-set COMMAND shim_timing_test clock-set)
+    add_test(NAME timing-poll-fails COMMAND shim_timing_test poll-fails)
     add_test(NAME timing-config-held-old-alsa COMMAND shim_timing_test_old_alsa config-held)
     add_test(NAME timing-waiting-old-alsa COMMAND shim_timing_test_old_alsa waiting)
     add_test(NAME timing-dead-device-old-alsa COMMAND shim_timing_test_old_alsa dead-device)
@@ -152,6 +153,27 @@ if(BUILD_TESTING)
         add_test(NAME loop-${loop_case} COMMAND shim_loop_test ${loop_case})
         set_tests_properties(loop-${loop_case} PROPERTIES TIMEOUT 30)
     endforeach()
+
+    # A client that plays while the library's allocations fail, on ALSA's
+    # null device.
+    add_executable(shim_memory_test
+        test/memory.c
+        src/mainloop.c
+        src/support.c
+        src/context.c
+        src/ring.c
+        src/stream.c
+    )
+    target_include_directories(shim_memory_test PRIVATE include src ${ALSA_INCLUDE_DIRS})
+    target_link_libraries(shim_memory_test PRIVATE ${ALSA_LIBRARIES} m pthread)
+    set_target_properties(shim_memory_test PROPERTIES LINK_FLAGS
+        "-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup,--wrap=snd_pcm_hw_params_malloc,--wrap=snd_pcm_sw_params_malloc")
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_C_FLAGS MATCHES "-fsanitize=[^ ]*address")
+        target_compile_options(shim_memory_test PRIVATE -fno-pie)
+        set_property(TARGET shim_memory_test APPEND_STRING PROPERTY LINK_FLAGS " -no-pie")
+    endif()
+    add_test(NAME memory COMMAND shim_memory_test)
+    set_tests_properties(memory PROPERTIES TIMEOUT 300)
 
     # The library let go of by a client, while a thread of its own runs.
     add_executable(shim_unload_test test/unload.c)

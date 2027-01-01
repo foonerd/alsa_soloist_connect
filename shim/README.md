@@ -448,7 +448,9 @@ Every line the library can print:
 | `pcm open DEV failed: Device or resource busy holder=NAME` | still busy after seven retries; retrying every 800 ms |
 | `pcm open DEV failed: ERR (ALSA: TEXT)` | ALSA did not open the device string; `ERR` is its error and `TEXT` the first thing ALSA said about it, when it said anything; written once for as long as the error is the same; the library keeps retrying |
 | `stream refused: it cannot be carried (rate=R channels=C client_fmt=F)` | the program asked for a stream in a sample format, or with a rate or a channel count, that the library does not carry; it gets no stream. Soloist's own is never refused |
-| `pcm open DEV failed: WHAT (rate=R channels=C client_fmt=F)` | the device was opened and refused what Soloist plays, which is in the brackets; `WHAT` is the part refused: `the sample format is refused`, `the rate is refused`, `the channels are refused`, `no period is accepted`, `no buffer is accepted`, `the parameters are refused`, `the device is not prepared`, or `out of memory`; written once until the device has been open again; the library keeps retrying |
+| `pcm open DEV failed: WHAT (rate=R channels=C client_fmt=F)` | the device was opened and refused what Soloist plays, which is in the brackets; `WHAT` is the part refused: `the sample format is refused`, `the rate is refused`, `the channels are refused`, `no period is accepted`, `no buffer is accepted`, `the parameters are refused`, `the device is not prepared`, `the device offers nothing`, `interleaved samples are refused`, `it has no descriptor to wait for`, or `out of memory`; written once until the device has been open again; the library keeps retrying |
+| `pcm open DEV: the device keeps its own wake-up: ERR` | the device did not take how much room it is to have before it says so; it plays, and is written to as often as it asks by itself |
+| `mainloop poll of N failed: ERR` | the system could not say which of `N` descriptors are ready; the library asks again every 25 ms, and its timers go on; written once until it succeeds |
 | `pcm rate R refused (near=N)` | the card does not do rate `R`; use `plughw` or `plug`; written once, as the line above |
 | `cork 1 pcm=1` / `cork 0 pcm=1` | pause / play; `pcm=1` means the card is open |
 | `flush ring pcm=1 drop_unsafe=0 avail=N` | a seek or a track change discarded the queued audio; `drop_unsafe=1` says that a `prepare` left the device dead earlier on this stream, and that this flush closes the device and opens it again. A negative `avail` is the device answering the flush with an error; but for -11 and -77 that device is closed and opened again too |
@@ -764,7 +766,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Forty-three tests. Twenty-eight use controlled ALSA responses without opening
+Forty-five tests. Twenty-nine use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -797,6 +799,7 @@ an audio device:
   a pause adds nothing);
 - the system's clock set back and ahead while the library and the program
   wait;
+- a poll that fails, which the loop rests after;
 - the dry spell (one underflow per spell, on a stopped device, on a
   running device that reports nothing left, on a running device past the
   bound, re-arm on write and flush, nothing while corked or without a
@@ -975,6 +978,11 @@ each time it is given, one without a time does not fire, and timers that
 are always due leave the lock to others. In the tenth a program that the
 client starts inherits no file of the loop, and a copy of the client that
 has not become another program is refused when it connects.
+
+One plays on ALSA's null device again and again, and each time another of
+the library's allocations fails, first alone and then with all that follow
+it. The library may refuse the client; it does not end it or keep it
+waiting, and where one allocation failed the audio is played.
 
 One loads the built library, lets go of it at once and goes on for three
 seconds, in which the library's own thread does its work.

@@ -3,11 +3,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-void
+/* 0 when there is no memory for it. */
+int
 shim_context_add_stream(pa_context *c, pa_stream *s)
 {
-    c->streams = realloc(c->streams, (size_t)(c->nstreams + 1) * sizeof(*c->streams));
+    pa_stream **streams = realloc(c->streams, (size_t)(c->nstreams + 1) * sizeof(*streams));
+
+    if (!streams)
+        return 0;
+    c->streams = streams;
     c->streams[c->nstreams++] = s;
+    return 1;
 }
 
 void
@@ -55,6 +61,8 @@ pa_context_new(pa_mainloop_api *api, const char *name)
     pa_context *c = calloc(1, sizeof(*c));
 
     shim_api("pa_context_new");
+    if (!c)
+        return NULL;
     c->ref = 1;
     c->state = PA_CONTEXT_UNCONNECTED;
     c->api = api;
@@ -86,23 +94,24 @@ SHIM_EXPORT
 void
 pa_context_disconnect(pa_context *c)
 {
-    pa_stream **snap;
-    int i, n;
+    int i, left = c->nstreams;
 
     shim_api("pa_context_disconnect");
-    n = c->nstreams;
-    snap = n > 0 ? malloc((size_t)n * sizeof(*snap)) : NULL;
-    if (snap)
-        memcpy(snap, c->streams, (size_t)n * sizeof(*snap));
-    for (i = 0; i < n; i++) {
-        pa_stream *s = snap[i];
+    /* The client is told of each, and may let go of any of them then: the
+     * next one is looked for anew. */
+    for (i = 0; i < c->nstreams && left > 0;) {
+        pa_stream *s = c->streams[i];
 
+        if (s->state != PA_STREAM_READY) {
+            i++;
+            continue;
+        }
         s->ref++;
-        if (s->state == PA_STREAM_READY)
-            pa_stream_disconnect(s);
+        pa_stream_disconnect(s);
         pa_stream_unref(s);
+        left--;
+        i = 0;
     }
-    free(snap);
     context_set_state(c, PA_CONTEXT_TERMINATED);
 }
 
@@ -162,12 +171,13 @@ pa_context_subscribe(pa_context *c, pa_subscription_mask_t m,
     pa_operation *op = shim_op_new(c->api, subscribe_run);
 
     shim_api("pa_context_subscribe");
+    if (!op)
+        return NULL;
     (void)m;
     op->c = c;
     op->cb = (void *)cb;
     op->userdata = userdata;
-    shim_op_launch(op);
-    return op;
+    return shim_op_launch(op);
 }
 
 static void
@@ -217,12 +227,13 @@ pa_context_get_sink_input_info(pa_context *c, uint32_t idx,
     pa_operation *op = shim_op_new(c->api, sink_input_run);
 
     shim_api("pa_context_get_sink_input_info");
+    if (!op)
+        return NULL;
     op->c = c;
     op->idx = idx;
     op->cb = (void *)cb;
     op->userdata = userdata;
-    shim_op_launch(op);
-    return op;
+    return shim_op_launch(op);
 }
 
 static void
@@ -249,14 +260,15 @@ pa_context_set_sink_input_volume(pa_context *c, uint32_t idx,
     pa_operation *op = shim_op_new(c->api, set_volume_run);
 
     shim_api("pa_context_set_sink_input_volume");
+    if (!op)
+        return NULL;
     op->c = c;
     op->idx = idx;
     if (v)
         op->volume = *v;
     op->cb = (void *)cb;
     op->userdata = userdata;
-    shim_op_launch(op);
-    return op;
+    return shim_op_launch(op);
 }
 
 SHIM_EXPORT

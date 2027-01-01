@@ -683,13 +683,28 @@ SHIM_EXPORT
 int
 pa_proplist_sets(pa_proplist *p, const char *key, const char *value)
 {
+    char **more, *k, *v;
+
     shim_api("pa_proplist_sets");
     if (!p || !key)
         return -1;
-    p->k = realloc(p->k, (p->n + 1) * sizeof(char *));
-    p->v = realloc(p->v, (p->n + 1) * sizeof(char *));
-    p->k[p->n] = strdup(key);
-    p->v[p->n] = value ? strdup(value) : strdup("");
+    more = realloc(p->k, (p->n + 1) * sizeof(char *));
+    if (!more)
+        return -1;
+    p->k = more;
+    more = realloc(p->v, (p->n + 1) * sizeof(char *));
+    if (!more)
+        return -1;
+    p->v = more;
+    k = strdup(key);
+    v = strdup(value ? value : "");
+    if (!k || !v) {
+        free(k);
+        free(v);
+        return -1;
+    }
+    p->k[p->n] = k;
+    p->v[p->n] = v;
     p->n++;
     return 0;
 }
@@ -720,6 +735,8 @@ shim_op_new(pa_mainloop_api *api, void (*run)(pa_operation *))
 {
     pa_operation *op = calloc(1, sizeof(*op));
 
+    if (!op)
+        return NULL;
     op->ref = 1;
     op->state = PA_OPERATION_RUNNING;
     op->api = api;

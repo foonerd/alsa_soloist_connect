@@ -71,10 +71,22 @@ struct pa_mainloop {
     int retval;
     pa_io_event **io;
     int nio;
+    int io_room;
     pa_time_event **te;
     int nte;
+    int te_room;
     pa_defer_event **de;
     int nde;
+    int de_room;
+    /* What a turn of the loop works with. It is kept from turn to turn and
+     * grows with the events, so a turn as such takes no memory. */
+    struct pollfd *fds;
+    int fds_room;
+    pa_io_event **io_turn;
+    int io_turn_room;
+    pa_defer_event **de_turn;
+    int de_turn_room;
+    int poll_failed;
     pthread_t thread;
     int have_thread;
     int in_poll;
@@ -216,8 +228,8 @@ void shim_api(const char *fn);
 void shim_api_hot(const char *fn);
 void shim_wakeup(pa_mainloop *m);
 int shim_forked(const pa_mainloop_api *a);
-void shim_op_launch(pa_operation *op);
-void shim_defer_held(pa_mainloop_api *api, pa_defer_event_cb_t cb, void *userdata,
+pa_operation *shim_op_launch(pa_operation *op);
+int shim_defer_held(pa_mainloop_api *api, pa_defer_event_cb_t cb, void *userdata,
                      void (*let_go)(void *userdata));
 pa_operation *shim_op_new(pa_mainloop_api *api, void (*run)(pa_operation *));
 void shim_op_done(pa_operation *op);
@@ -234,7 +246,7 @@ size_t shim_alsa_frame_size(snd_pcm_format_t fmt, unsigned channels);
 void shim_convert_to_alsa(void *buf, size_t frames, unsigned channels,
                           pa_sample_format_t from, snd_pcm_format_t to);
 const char *shim_alsa_format_name(snd_pcm_format_t fmt);
-void shim_context_add_stream(pa_context *c, pa_stream *s);
+int shim_context_add_stream(pa_context *c, pa_stream *s);
 void shim_context_remove_stream(pa_context *c, pa_stream *s);
 pa_stream *shim_context_find_stream(pa_context *c, uint32_t idx);
 
