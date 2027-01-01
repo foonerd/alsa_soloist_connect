@@ -751,7 +751,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Thirty tests. Twenty use controlled ALSA responses without opening
+Thirty-one tests. Twenty use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -942,6 +942,9 @@ which changes nothing; and one signal is given while two threads wait, and
 both go on. Each time the lock can be had by another thread afterwards. In
 the seventh the program is sent a signal of the system right after its
 start, one it blocks and waits for, and it is the program that gets it.
+
+One loads the built library, lets go of it at once and goes on for three
+seconds, in which the library's own thread does its work.
 
 The three tests against ALSA itself make their lookups as the system's
 alsa-lib has them made: on a held configuration with alsa-lib 1.1.2 or

@@ -32,11 +32,13 @@ target_include_directories(pulse PRIVATE
 
 target_link_libraries(pulse PRIVATE ${ALSA_LIBRARIES} m pthread)
 
+# The library has threads of its own, from the moment it is loaded. A client
+# that loads it and lets go of it again must not take their code away.
 set_target_properties(pulse PROPERTIES
     OUTPUT_NAME pulse
     SOVERSION 0
     VERSION 0.2.16
-    LINK_FLAGS "-Wl,--version-script=${CMAKE_SOURCE_DIR}/pulse.sym"
+    LINK_FLAGS "-Wl,--version-script=${CMAKE_SOURCE_DIR}/pulse.sym -Wl,-z,nodelete"
 )
 
 install(TARGETS pulse LIBRARY DESTINATION lib)
@@ -142,6 +144,13 @@ if(BUILD_TESTING)
         add_test(NAME loop-${loop_case} COMMAND shim_loop_test ${loop_case})
         set_tests_properties(loop-${loop_case} PROPERTIES TIMEOUT 30)
     endforeach()
+
+    # The library let go of by a client, while a thread of its own runs.
+    add_executable(shim_unload_test test/unload.c)
+    target_link_libraries(shim_unload_test PRIVATE ${CMAKE_DL_LIBS})
+    add_dependencies(shim_unload_test pulse)
+    add_test(NAME unload COMMAND shim_unload_test $<TARGET_FILE:pulse>)
+    set_tests_properties(unload PROPERTIES TIMEOUT 30)
 
     # The tests read what each timer of the library was set for
     # (test/timer_note.h).
