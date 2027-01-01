@@ -13,16 +13,27 @@
 
 /*
  * What `ps` and logsubmit show. Must be shorter than a real Soloist key.
- * Soloist only accepts --api-key on argv. The constructor runs before
- * main(), so this must not scrub in the constructor itself. First pa_*
- * is too late: an idle daemon still shows the secret in logsubmit.
- * Sleep after load, then overwrite the slot. Do not log the real value.
+ * The constructor runs before main(), so this must not scrub in the
+ * constructor itself. First pa_* is too late: an idle daemon still shows the
+ * secret in logsubmit. Sleep after load, then overwrite the slot. Do not log
+ * the real value.
  */
 #define SHIM_API_KEY_DECOY "nice-try-logsubmit"
 #define SHIM_API_KEY_SCRUB_DELAY_US 2000000
 
+/* Soloist's short options that take no value, as its help lists them. */
+#define SHIM_SHORT_FLAGS "hepvV"
+
+/* Where the kernel has the process's command line and its environment. */
+struct own_memory {
+    char *args;
+    char *args_end;
+    char *env;
+    char *env_end;
+};
+
 static int
-read_arg_range(unsigned long *start, unsigned long *end)
+find_own_memory(struct own_memory *m)
 {
     FILE *f;
     char buf[4096];
@@ -48,50 +59,104 @@ read_arg_range(unsigned long *start, unsigned long *end)
         field[n++] = strtoul(tok, NULL, 10);
         tok = strtok_r(NULL, " ", &save);
     }
-    /* field[0] is comm's neighbour (stat field 3). arg_start is 48. */
-    if (n < 47)
+    /* field[0] is stat field 3. arg_start is 48, env_end is 51. */
+    if (n < 49)
         return -1;
-    *start = field[45];
-    *end = field[46];
+    m->args = (char *)(uintptr_t)field[45];
+    m->args_end = (char *)(uintptr_t)field[46];
+    m->env = (char *)(uintptr_t)field[47];
+    m->env_end = (char *)(uintptr_t)field[48];
     return 0;
+}
+
+/* Puts the decoy where the secret is, and says how long the secret was. */
+static size_t
+overwrite(char *secret)
+{
+    size_t n = strlen(secret);
+    size_t decoy = strlen(SHIM_API_KEY_DECOY);
+
+    memset(secret, 0, n);
+    memcpy(secret, SHIM_API_KEY_DECOY, decoy < n ? decoy : n);
+    return n;
+}
+
+/*
+ * Whether the argument is the option that gives the key, by the rules of
+ * getopt_long, with which Soloist reads its command line: --api-key, also
+ * shortened, or -k, also after options that take no value. *value is the key
+ * if it is part of the argument, after = or directly after the letter, and
+ * NULL if it is the next one.
+ */
+static int
+gives_the_key(char *arg, char **value)
+{
+    static const char name[] = "api-key";
+    size_t n;
+
+    *value = NULL;
+    if (arg[0] != '-' || !arg[1])
+        return 0;
+    if (arg[1] == '-') {
+        arg += 2;
+        n = strcspn(arg, "=");
+        if (n == 0 || n >= sizeof(name) || strncmp(arg, name, n) != 0)
+            return 0;
+        if (arg[n] == '=')
+            *value = arg + n + 1;
+        return 1;
+    }
+    for (arg++; *arg && strchr(SHIM_SHORT_FLAGS, *arg); arg++) {
+    }
+    if (*arg != 'k')
+        return 0;
+    if (arg[1])
+        *value = arg + 1;
+    return 1;
 }
 
 void
 shim_scrub_cmdline_secrets(void)
 {
     static int done;
-    unsigned long arg_start = 0, arg_end = 0;
-    char *p;
-    char *end;
+    static const char variable[] = "API_KEY=";
+    struct own_memory m;
+    char *value;
     char *next;
-    size_t decoy_len;
+    char *p;
+    size_t n;
 
     if (done)
         return;
     done = 1;
-    unsetenv("API_KEY");
 
-    if (read_arg_range(&arg_start, &arg_end) != 0 || arg_end <= arg_start)
-        return;
-    p = (char *)(uintptr_t)arg_start;
-    end = (char *)(uintptr_t)arg_end;
-    decoy_len = strlen(SHIM_API_KEY_DECOY);
-
-    while (p < end) {
-        next = p + strlen(p) + 1;
-        if (strcmp(p, "--api-key") == 0 || strcmp(p, "-k") == 0) {
-            if (next < end && *next) {
-                size_t n = strlen(next);
-
-                memset(next, 0, n);
-                memcpy(next, SHIM_API_KEY_DECOY,
-                       decoy_len < n ? decoy_len : n);
+    if (find_own_memory(&m) == 0) {
+        for (p = m.args; p < m.args_end; p = next) {
+            next = p + strlen(p) + 1;
+            if (!gives_the_key(p, &value))
+                continue;
+            if (!value) {
+                if (next >= m.args_end)
+                    break;
+                value = next;
+                next += strlen(next) + 1;
+            }
+            if (*value) {
+                n = overwrite(value);
                 shim_log("cmdline --api-key scrubbed (%zu bytes)\n", n);
             }
-            return;
         }
-        p = next;
+        /* unsetenv takes the variable from the program, not from /proc. */
+        for (p = m.env; p < m.env_end; p = next) {
+            next = p + strlen(p) + 1;
+            value = p + sizeof(variable) - 1;
+            if (strncmp(p, variable, sizeof(variable) - 1) == 0 && *value) {
+                n = overwrite(value);
+                shim_log("environment API_KEY scrubbed (%zu bytes)\n", n);
+            }
+        }
     }
+    unsetenv("API_KEY");
 }
 
 static void *

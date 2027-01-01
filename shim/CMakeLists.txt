@@ -152,6 +152,17 @@ if(BUILD_TESTING)
     add_test(NAME unload COMMAND shim_unload_test $<TARGET_FILE:pulse>)
     set_tests_properties(unload PROPERTIES TIMEOUT 30)
 
+    # What others can read of the API key, on the built library.
+    add_executable(shim_key_test test/key.c)
+    target_include_directories(shim_key_test PRIVATE include)
+    target_link_libraries(shim_key_test PRIVATE pulse)
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_C_FLAGS MATCHES "-fsanitize=[^ ]*address")
+        target_compile_options(shim_key_test PRIVATE -fno-pie)
+        set_property(TARGET shim_key_test APPEND_STRING PROPERTY LINK_FLAGS " -no-pie")
+    endif()
+    add_test(NAME key COMMAND shim_key_test)
+    set_tests_properties(key PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+
     # The tests read what each timer of the library was set for
     # (test/timer_note.h).
     foreach(test_target shim_timing_test shim_timing_test_old_alsa shim_open_test)

@@ -104,9 +104,9 @@ tr '\0' ' ' < /proc/$pid/cmdline | grep -o -- '--api-key [^ ]*'
 # --api-key nice-try-logsubmit               (the real key is gone from argv)
 ```
 
-`LD_PRELOAD` is the better of the two loading methods: the library then
-runs from the first instruction, which is what lets it remove the API
-key from the command line before anything can read it. With
+`LD_PRELOAD` is the better of the two loading methods: the library is then
+there from the start and removes the API key from the command line two
+seconds later, whether or not anything plays. With
 `LD_LIBRARY_PATH` alone, Soloist loads the library only when it first
 plays, and an idle daemon shows the key in `ps` until then.
 
@@ -123,7 +123,10 @@ it out of the unit file and out of the environment of the running
 process: put it in a root-readable environment file, and use a small
 wrapper that passes it as an argument and removes it from the
 environment before the exec. The library overwrites the argument two
-seconds after load.
+seconds after load, in every form Soloist takes it (`--api-key KEY`,
+`--api-key=KEY`, `-k KEY`, `-kKEY`), and the value of a variable `API_KEY`
+that was left in the environment. Under any other name a variable stays
+readable in `/proc`.
 
 `/etc/soloist/soloist.env` (mode 0600):
 
@@ -432,6 +435,7 @@ Every line the library can print:
 | Line | Meaning |
 |---|---|
 | `cmdline --api-key scrubbed (N bytes)` | the API key was overwritten on Soloist's command line |
+| `environment API_KEY scrubbed (N bytes)` | the value of `API_KEY` was overwritten in Soloist's environment |
 | `context ready` | Soloist connected its Pulse context |
 | `connect corked=C yield=Y tlength=T minreq=M rate=R` | Soloist opened its stream; `T` and `M` in bytes after any cap; `Y` is 1 when a hand-over file is present at that moment |
 | `pcm open DEV period=P buffer=B rate=R client_fmt=F alsa=FMT` | the card opened; `P` and `B` in frames; `FMT` the format written |
@@ -615,7 +619,7 @@ rely on is the same for both.
   is told whatever the event asks for.
 - `--api-key` on Soloist's command line is overwritten two seconds after
   load, and on the first `pa_*` call, so `ps` and log uploads do not show
-  the secret.
+  the secret. So is the value of `API_KEY` in its environment.
 
 ## What this library is not
 
@@ -751,7 +755,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Thirty-one tests. Twenty use controlled ALSA responses without opening
+Thirty-two tests. Twenty use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -946,6 +950,12 @@ start, one it blocks and waits for, and it is the program that gets it.
 One loads the built library, lets go of it at once and goes on for three
 seconds, in which the library's own thread does its work.
 
+One starts itself with the API key written in each of the ways Soloist
+takes it, on the command line and in the environment, and reads in `/proc`
+what others can read of it: the key nowhere, and every other argument and
+variable as it was. It is skipped where the system does not say where the
+command line is, as under QEMU's emulation of another processor.
+
 The three tests against ALSA itself make their lookups as the system's
 alsa-lib has them made: on a held configuration with alsa-lib 1.1.2 or
 later, which the container has.
@@ -1011,7 +1021,11 @@ where each rule was learned; the rule holds everywhere.
 - Two seconds after load, and on the first `pa_*` call, `--api-key` on
   argv is overwritten with `nice-try-logsubmit` so `ps` and logsubmit do
   not publish the secret. The constructor must not scrub: it runs before
-  `main()` parses argv.
+  `main()` parses argv. Soloist reads its options with `getopt_long`, and
+  the library finds the key by the same rules, a shortened `--api` and a
+  `-k` behind options without a value (`-vk KEY`) included. The value of
+  `API_KEY` is overwritten where the kernel reads it for
+  `/proc/<pid>/environ`; `unsetenv` alone leaves it there.
 - Pulse `tlength` / `minreq` pace Soloist. The ALSA period is chosen with
   `snd_pcm_hw_params_set_period_size_near`.
 - Cork keeps the PCM. Close only when the hand-over file appears or the
