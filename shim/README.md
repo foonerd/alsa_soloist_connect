@@ -1,4 +1,4 @@
-# Soloist ALSA shim 0.2.16
+# Soloist ALSA shim 0.2.17
 
 One `libpulse.so.0` that lets Spotify Soloist play through ALSA, with no
 PulseAudio and no PipeWire on the system.
@@ -75,10 +75,10 @@ Download, verify, unpack:
 
 ```sh
 cd ~
-curl -LO https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v0.2.16/soloist-shim-0.2.16-arm64.tar.gz
-curl -LO https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v0.2.16/SHA256SUMS
+curl -LO https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v0.2.17/soloist-shim-0.2.17-arm64.tar.gz
+curl -LO https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v0.2.17/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
-mkdir -p ~/soloist-shim && tar -C ~/soloist-shim -xzf soloist-shim-0.2.16-arm64.tar.gz
+mkdir -p ~/soloist-shim && tar -C ~/soloist-shim -xzf soloist-shim-0.2.17-arm64.tar.gz
 ls ~/soloist-shim
 # LICENSE  SOURCE_REVISION  libpulse.so.0
 ```
@@ -690,6 +690,7 @@ Soloist builds the library has been checked against:
 
 | Soloist | Names it looks up | Played through the library on |
 |---|---|---|
+| 2.1.1.29 | the 48 of `ABI.txt`, on x86_64 and arm32 | Volumio 4, x86_64 and 32-bit ARM, `plug:volumio`, library 0.2.17 |
 | 2.1.1.29 | the 48 of `ABI.txt`, on arm32 | Volumio 4, 32-bit ARM, Raspberry Pi Zero 2 W with a USB DAC, `plug:volumio`, library 0.2.16 |
 | 2.1.1.27 | the 48 of `ABI.txt`, on arm64 | Debian 13 (trixie), 64-bit ARM, the system's glibc 2.41 and alsa-lib 1.2.14, `plughw` on the card, no PipeWire or PulseAudio installed, library 0.2.15 |
 | 2.1.1 | the 48 of `ABI.txt`, on x86_64, arm64 and arm32 | Volumio 4, 32-bit ARM, `plug:volumio`, library 0.2.13 |

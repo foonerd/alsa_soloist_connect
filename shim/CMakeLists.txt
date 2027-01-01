@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.13)
-project(soloist_pulse_shim VERSION 0.2.16 LANGUAGES C)
+project(soloist_pulse_shim VERSION 0.2.17 LANGUAGES C)
 
 # C99 with the compiler's extensions, which ALSA's headers need, whatever the
 # project this one is a part of has set.
