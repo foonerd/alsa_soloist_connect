@@ -55,7 +55,7 @@ hardened "tables read-only once the library is loaded (RELRO)" "GNU_RELRO" "$HEA
 hardened "every name found as the library is loaded (BIND_NOW)" "BIND_NOW|FLAGS_1.*NOW" "$HEADERS"
 hardened "a stack that is not executable" "GNU_STACK .* RW +0x" "$HEADERS"
 hardened "stack protector" "__stack_chk_fail" "$NAMES"
-hardened "checked libc calls (_FORTIFY_SOURCE)" "__[a-z]+_chk" "$NAMES"
+hardened "checked libc calls (_FORTIFY_SOURCE)" "__[a-z]+_chk(@|\$)" "$NAMES"
 [ "$missing" -eq 0 ] || exit 1
 
 # The names Soloist looks up, and nothing beside what ABI.txt lists.
