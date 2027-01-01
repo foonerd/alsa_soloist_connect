@@ -16,6 +16,9 @@
  * exactly 0.5 s of FLOAT32, which was the old ring size. */
 #define SHIM_WRITE_SLACK 65536
 
+/* The most a PulseAudio server keeps of a stream, and so the library. */
+#define SHIM_MAXLENGTH (4 * 1024 * 1024)
+
 /*
  * A client reads pa_timing_info by its layout. The structure begins with a
  * time stamp, which takes sixteen bytes for a client built with a 64-bit
@@ -124,7 +127,7 @@ adjust_attr(pa_stream *s, const pa_buffer_attr *in)
     else
         memset(a, 0xff, sizeof(*a));
     if (a->maxlength == (uint32_t)-1)
-        a->maxlength = 4 * 1024 * 1024;
+        a->maxlength = SHIM_MAXLENGTH;
     if (a->tlength == (uint32_t)-1)
         a->tlength = (uint32_t)pa_usec_to_bytes(2 * 1000 * 1000, &s->ss);
     cap = getenv("APULSE_MAX_TLENGTH_MS");
@@ -2546,19 +2549,65 @@ pa_stream_writable_size(pa_stream *s)
     return stream_writable_bytes(s);
 }
 
+/*
+ * A client may write more than it was told there is room for, and a server
+ * keeps it. The ring is made longer for that, twice as long at the least and
+ * no longer than a server's. What does not fit then is not taken: the whole
+ * frames that fit are, and no others are counted.
+ */
+static size_t
+stream_take_write(pa_stream *s, const void *data, size_t nbytes)
+{
+    const size_t fs = shim_frame_size(&s->ss), capacity = ring_capacity(s->rb);
+    size_t most = s->attr.maxlength, wanted = ring_readable(s->rb) + nbytes, room;
+
+    if (most > SHIM_MAXLENGTH)
+        most = SHIM_MAXLENGTH;
+    if (wanted > capacity) {
+        if (wanted < 2 * capacity)
+            wanted = 2 * capacity;
+        ring_grow(s->rb, wanted < most ? wanted : most);
+    }
+    room = ring_writable(s->rb);
+    return ring_write(s->rb, data, nbytes <= room ? nbytes : room - room % fs);
+}
+
 SHIM_EXPORT
 int
 pa_stream_write(pa_stream *s, const void *data, size_t nbytes,
                 pa_free_cb_t free_cb, int64_t offset, pa_seek_mode_t seek)
 {
     size_t n;
+    int err = PA_OK;
 
-    (void)offset;
-    (void)seek;
     shim_api_hot("pa_stream_write");
-    if (!s->rb || !data)
-        return -1;
-    n = ring_write(s->rb, data, nbytes);
+    /* Refused as a PulseAudio library refuses it. A part of a frame would
+     * leave every frame after it out of step. */
+    if (s->state != PA_STREAM_READY)
+        err = PA_ERR_BADSTATE;
+    else if (!s->rb || !data || nbytes % shim_frame_size(&s->ss))
+        err = PA_ERR_INVALID;
+    if (err != PA_OK) {
+        static int refused;
+
+        if (refused < 8) {
+            refused++;
+            shim_log("write %zu refused: %s\n", nbytes,
+                     err == PA_ERR_INVALID ? "not whole frames" : "the stream is not connected");
+        }
+        s->c->error = err;
+        return -err;
+    }
+    if (offset != 0 || seek != PA_SEEK_RELATIVE) {
+        static int seeks;
+
+        if (seeks < 8) {
+            seeks++;
+            shim_log("write %zu asks for another place (offset=%lld seek=%d), appended\n",
+                     nbytes, (long long)offset, (int)seek);
+        }
+    }
+    n = stream_take_write(s, data, nbytes);
     s->timing.write_index += (int64_t)n;
     {
         static int writes, shorts;

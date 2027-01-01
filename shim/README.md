@@ -452,7 +452,9 @@ Every line the library can print:
 | `pcm rate R refused (near=N)` | the card does not do rate `R`; use `plughw` or `plug`; written once, as the line above |
 | `cork 1 pcm=1` / `cork 0 pcm=1` | pause / play; `pcm=1` means the card is open |
 | `flush ring pcm=1 drop_unsafe=0 avail=N` | a seek or a track change discarded the queued audio; `drop_unsafe=1` says that a `prepare` left the device dead earlier on this stream, and that this flush closes the device and opens it again. A negative `avail` is the device answering the flush with an error; but for -11 and -77 that device is closed and opened again too |
-| `write N -> M queued=Q paused=P pcm=C` | one of the first eight writes; `M < N` is a short write, normal when the ring is nearly full |
+| `write N -> M queued=Q paused=P pcm=C` | one of the first eight writes; `M < N` is a write of which only a part was kept, because the library holds 4 MiB, or the stream's `maxlength`, already |
+| `write N refused: WHY` | the write was not whole frames, or the stream is not connected; nothing of it was kept |
+| `write N asks for another place (offset=O seek=S), appended` | the program asked to write at another place of the stream than its end, which the library does not do; the audio follows what was written before |
 | `ring dry, pcm STATE delay=D wait=Wms` | Soloist stopped supplying audio; the card still holds `D` frames (`-1`: it would not say); the library looks again in `W` ms |
 | `underflow after N ms, pcm STATE delay=D` | the dry spell was real; Soloist has been told, once, `N` ms after the ring ran dry |
 | `poll descriptors ERROR` | the device was asked what its descriptors report and answered with an error, as the plug-in of a sound service does whose service has gone; it is treated as a poll error |
@@ -600,9 +602,13 @@ rely on is the same for both.
   death is waited for 50 ms. A device that is replaced without having
   failed, as at every flush of a stream on which a `prepare` once left a
   device dead, has not died at once: its replacement is waited for 50 ms.
-- `pa_stream_write` accepts a short prefix when the ring cannot take the
-  whole buffer. Soloist writes 32 KiB and will not uncork if the call
-  fails.
+- `pa_stream_write` keeps what it is given, also beyond the room that
+  `pa_stream_writable_size` tells: the library's buffer is made longer, up
+  to the 4 MiB a PulseAudio server keeps, or the stream's `maxlength` if
+  that is less. Beyond that the whole frames that fit are kept and counted,
+  and the call succeeds all the same: Soloist will not uncork if it fails.
+  A write that is not whole frames, or to a stream that is not connected,
+  is refused.
 - Cork keeps the PCM and feeds silence while it runs. A device that has
   stopped is not started with silence and not polled; it waits for
   Soloist to play. Flush drops the ring and keeps the handle; the one
@@ -758,7 +764,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Thirty-nine tests. Twenty-six use controlled ALSA responses without opening
+Forty tests. Twenty-seven use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -784,6 +790,8 @@ an audio device:
 - the channels a stream and a volume may have;
 - the volume and the trim in each format a stream is made in;
 - a full buffer that nothing is taken out of;
+- writes: refused, kept whole beyond the room the client was told of, and
+  cut to whole frames where the library's buffer ends;
 - drain and recovery (a device that ran dry and is then paused has all
   it was given counted, as when it is recovered first; a recovery under
   a pause adds nothing);
@@ -1032,9 +1040,9 @@ where each rule was learned; the rule holds everywhere.
   stuck, zero delay is the margin alone, and twice the buffer is the cap;
   0.2.13 treats a delay that rose by a frame, a pointer estimate stepping
   back on a card still playing, as moving too.
-- `pa_stream_write` takes a prefix if the ring cannot hold the whole
-  buffer. Soloist always writes 32 KiB and will not uncork if that call
-  fails, so rejecting a short write deadlocks preroll (0.2.1).
+- `pa_stream_write` succeeds also where it can keep a part only. Soloist
+  always writes 32 KiB and will not uncork if that call fails, so
+  rejecting a write for want of room deadlocks preroll (0.2.1).
   The ring is `tlength` plus 64 KiB so a default 500 ms cap does not
   drop the tail of that write (0.2.4 on Rivo/Integro).
 - Two seconds after load, and on the first `pa_*` call, `--api-key` on

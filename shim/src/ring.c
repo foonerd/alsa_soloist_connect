@@ -59,6 +59,32 @@ readable_unlocked(struct ring *r)
     return r->empty ? 0 : (size_t)(r->end - r->buf);
 }
 
+/* Makes the buffer this long and keeps what it holds, which then begins at
+ * its start. It stays as it is when it is that long already, and when the
+ * memory is not to be had. */
+void
+ring_grow(struct ring *r, size_t bytes)
+{
+    size_t held, first;
+    char *buf;
+
+    pthread_mutex_lock(&r->lock);
+    buf = bytes > (size_t)(r->end - r->buf) ? malloc(bytes) : NULL;
+    if (buf) {
+        held = readable_unlocked(r);
+        first = (size_t)(r->end - r->r);
+        if (first > held)
+            first = held;
+        memcpy(buf, r->r, first);
+        memcpy(buf + first, r->buf, held - first);
+        free(r->buf);
+        r->buf = r->r = buf;
+        r->end = buf + bytes;
+        r->w = buf + held;
+    }
+    pthread_mutex_unlock(&r->lock);
+}
+
 static size_t
 writable_unlocked(struct ring *r)
 {

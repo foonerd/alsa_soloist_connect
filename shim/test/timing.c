@@ -2325,7 +2325,7 @@ pending_cases(pa_context *context)
     check("uncork, then disconnected: no timer waits for a device", stream->acquire_ev != NULL, 0);
     check("uncork, then disconnected: the client was answered once", stream_answers, 1);
     opens = open_calls;
-    check("write after the disconnect: taken", pa_stream_write(stream, piece, sizeof(piece), NULL, 0, PA_SEEK_RELATIVE), 0);
+    check("write after the disconnect: refused", pa_stream_write(stream, piece, sizeof(piece), NULL, 0, PA_SEEK_RELATIVE), -PA_ERR_BADSTATE);
     closes_done();
     check("write after the disconnect: no open is tried", open_calls - opens, 0);
     check("write after the disconnect: no timer waits for a device", stream->acquire_ev != NULL, 0);
@@ -4118,6 +4118,102 @@ full_ring_cases(void)
     ring_free(ring);
 }
 
+/*
+ * A write is kept whole or is refused, and the client is told which. What it
+ * writes beyond the room it was told of is kept too, up to the 4 MiB a
+ * PulseAudio server keeps for a stream.
+ */
+static unsigned freed_writes;
+
+static void
+write_freed(void *data)
+{
+    (void)data;
+    freed_writes++;
+}
+
+static void
+writes_cases(pa_context *context)
+{
+    enum { PIECE = 32768, MOST = 4 * 1024 * 1024 };
+    static unsigned char piece[PIECE], back[PIECE];
+    pa_stream *stream = new_stream(context, PA_SAMPLE_FLOAT32LE, 44100, 2);
+    size_t held, k, n, capacity, differ = 0;
+    int64_t written;
+
+    stream->pcm = NULL;
+    stream->paused = 1;
+    stream->want_running = 0;
+
+    /* A part of a frame would leave every later frame out of step. */
+    for (k = 1; k < 8; k++)
+        check("writes: a part of a frame is refused",
+              pa_stream_write(stream, piece, k, write_freed, 0, PA_SEEK_RELATIVE), -PA_ERR_INVALID);
+    check("writes: frames and a part of one are refused",
+          pa_stream_write(stream, piece, 8 * 100 + 4, write_freed, 0, PA_SEEK_RELATIVE), -PA_ERR_INVALID);
+    check("writes: the context has the reason", pa_context_errno(context), PA_ERR_INVALID);
+    check("writes: of nowhere is refused", pa_stream_write(stream, NULL, 8, write_freed, 0, PA_SEEK_RELATIVE), -PA_ERR_INVALID);
+    check("writes: nothing of them is kept", ring_readable(stream->rb), 0);
+    check("writes: nothing of them is counted", stream->timing.write_index, 0);
+    check("writes: and they are the client's yet", freed_writes, 0);
+
+    /* The buffer's marks are brought to its middle, so that what it holds
+     * goes over its end when it is made longer. */
+    capacity = ring_capacity(stream->rb);
+    check("writes: a first one", pa_stream_write(stream, piece, PIECE, write_freed, 0, PA_SEEK_RELATIVE), 0);
+    check("writes: it is given back to the client", freed_writes, 1);
+    while (ring_readable(stream->rb) < capacity - PIECE)
+        ring_write(stream->rb, piece, PIECE);
+    ring_drop(stream->rb, ring_readable(stream->rb));
+    stream->timing.write_index = 0;
+
+    /* Twice as much as the library had room for, each piece of its own. */
+    for (written = 0; written < 2 * (int64_t)capacity; written += PIECE)
+    {
+        for (k = 0; k < PIECE; k++)
+            piece[k] = (unsigned char)(written / PIECE * 31 + k * 7 + k / 256);
+        check("writes: beyond the room", pa_stream_write(stream, piece, PIECE, NULL, 0, PA_SEEK_RELATIVE), 0);
+    }
+    check("writes: all of it is kept", ring_readable(stream->rb), written);
+    check("writes: all of it is counted", stream->timing.write_index, written);
+    for (held = 0; held < (size_t)written; held += PIECE)
+    {
+        n = ring_read(stream->rb, back, PIECE);
+        for (k = 0; k < n; k++)
+            differ += back[k] != (unsigned char)(held / PIECE * 31 + k * 7 + k / 256);
+        differ += PIECE - n;
+    }
+    check("writes: as it was written", differ, 0);
+
+    /* No more is kept than a server keeps. What is taken are whole frames,
+     * and what is counted is what was taken. */
+    stream->timing.write_index = 0;
+    for (written = 0; written < 2 * MOST; written += PIECE - 8)
+        check("writes: without end", pa_stream_write(stream, piece, PIECE - 8, NULL, 0, PA_SEEK_RELATIVE), 0);
+    check("writes: no more than 4 MiB is kept", ring_readable(stream->rb), MOST);
+    check("writes: and no more is counted", stream->timing.write_index, MOST);
+    pa_stream_unref(stream);
+
+    /* The same where the end of the buffer is not the end of a frame. */
+    stream = new_stream(context, PA_SAMPLE_S16LE, 44100, 6);
+    stream->pcm = NULL;
+    stream->paused = 1;
+    for (written = 0; written < 2 * MOST; written += 12 * 2000)
+        pa_stream_write(stream, piece, 12 * 2000, NULL, 0, PA_SEEK_RELATIVE);
+    check("writes: of six channels, whole frames are kept", ring_readable(stream->rb) % 12, 0);
+    check("writes: of six channels, as many as there is room for", ring_readable(stream->rb), MOST - MOST % 12);
+    check("writes: of six channels, and counted", stream->timing.write_index, MOST - MOST % 12);
+
+    /* A stream that is disconnected takes no more. */
+    check("writes: disconnect", pa_stream_disconnect(stream), 0);
+    held = ring_readable(stream->rb);
+    check("writes: after the disconnect", pa_stream_write(stream, piece, 12, write_freed, 0, PA_SEEK_RELATIVE), -PA_ERR_BADSTATE);
+    check("writes: the reason is its state", pa_context_errno(context), PA_ERR_BADSTATE);
+    check("writes: nothing of it is kept", ring_readable(stream->rb), held);
+    check("writes: and it is the client's yet", freed_writes, 1);
+    pa_stream_unref(stream);
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -4177,6 +4273,8 @@ int main(int argc, char **argv)
         volume_cases();
     else if (argc == 2 && strcmp(argv[1], "full-ring") == 0)
         full_ring_cases();
+    else if (argc == 2 && strcmp(argv[1], "writes") == 0)
+        writes_cases(context);
     else
         return 2;
     pa_context_unref(context);
