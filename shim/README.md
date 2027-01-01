@@ -797,7 +797,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Fifty-one tests. Thirty-one use controlled ALSA responses without opening
+Fifty-two tests. Thirty-two use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -932,6 +932,8 @@ an audio device:
   the event of its device is told nothing after that, nor is one that the
   client made in the same call;
 - an operation that two threads let go of at once: each time is counted;
+- a loop that has no memory for a call of the library: the first write to a
+  device is made, and a dead device is taken away, all the same;
 - a client that lets go of its stream, or of the context, in a call the
   library makes to it: what the library still works on is there until it
   is done.

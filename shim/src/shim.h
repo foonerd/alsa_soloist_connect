@@ -202,6 +202,8 @@ struct pa_stream {
      * is given what there is. Stands until the device takes frames. */
     int unfed;
     int first_write_pending;
+    /* There was no memory for that call: the loop makes the write itself. */
+    int first_write_due;
     /* The frames the device took since it was last prepared, when it took
      * the first of them, by now_us, and how often in a row it has stopped
      * since without having played them. */
@@ -261,6 +263,7 @@ void shim_stream_maybe_yield(pa_stream *s);
 void shim_stream_update_timing(pa_stream *s);
 void shim_stream_set_output(pa_stream *s, int enable);
 void shim_stream_poll_error(pa_stream *s);
+void shim_stream_owed(pa_stream *s);
 pa_io_event *shim_io_new_pcm(pa_mainloop_api *a, snd_pcm_t *pcm,
                              const struct pollfd *asks, int nasks,
                              pa_io_event_flags_t events, pa_io_event_cb_t cb,

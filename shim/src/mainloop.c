@@ -543,6 +543,11 @@ mainloop_iterate(pa_mainloop *m, int block)
 
         if (e->gone || !e->pollfd)
             continue;
+        if (e->pcm && e->userdata) {
+            shim_stream_owed(e->userdata);
+            if (e->gone)
+                continue;
+        }
         /*
          * What the descriptors of a device report is the device's to say,
          * and ALSA has it asked with all of them at once: in the device's

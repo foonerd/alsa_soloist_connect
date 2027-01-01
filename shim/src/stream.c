@@ -1935,10 +1935,8 @@ stream_schedule_reopen(pa_stream *s)
     s->ref++;
     if (shim_defer_held(s->c->api, reopen_defer, s, reopen_never_ran))
         return;
-    /* No memory for the call: the device reports its error again, and is
-     * taken away then. */
+    /* No memory for the call: the loop finds it due (shim_stream_owed). */
     s->reopen_pending = 0;
-    s->reopen_due = 0;
     s->ref--;
 }
 
@@ -1997,14 +1995,21 @@ stream_try_at_flush(pa_stream *s)
  * the client has let go of.
  */
 static void
+stream_first_write_now(pa_stream *s)
+{
+    if (s->pcm && s->out_enabled && !s->pcm_started)
+        io_cb(s->c->api, NULL, -1, PA_IO_EVENT_OUTPUT, s);
+}
+
+static void
 first_write_defer(pa_mainloop_api *a, pa_defer_event *e, void *userdata)
 {
     pa_stream *s = userdata;
 
     a->defer_free(e);
     s->first_write_pending = 0;
-    if (s->ref > 1 && s->pcm && s->out_enabled && !s->pcm_started)
-        io_cb(a, NULL, -1, PA_IO_EVENT_OUTPUT, s);
+    if (s->ref > 1)
+        stream_first_write_now(s);
     pa_stream_unref(s);
 }
 
@@ -2029,9 +2034,29 @@ stream_first_write(pa_stream *s)
     s->ref++;
     if (shim_defer_held(s->c->api, first_write_defer, s, first_write_never_ran))
         return;
-    /* No memory for the call: the device says itself that it has room. */
+    /* No memory for the call: the loop finds it due. */
     s->first_write_pending = 0;
+    s->first_write_due = 1;
     s->ref--;
+}
+
+/*
+ * What the loop could not be asked to do on its next turn because there was
+ * no memory for the call. It asks here at each turn, for every stream that
+ * has a device: neither a device that has not started nor a dead one need
+ * say anything through its descriptor, and nobody else comes back to them.
+ */
+void
+shim_stream_owed(pa_stream *s)
+{
+    if (s->reopen_due && !s->reopen_pending) {
+        s->reopen_due = 0;
+        if (s->state == PA_STREAM_READY)
+            stream_reopen_pcm(s);
+    } else if (s->first_write_due) {
+        s->first_write_due = 0;
+        stream_first_write_now(s);
+    }
 }
 
 /*

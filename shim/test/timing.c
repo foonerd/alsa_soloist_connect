@@ -3944,6 +3944,98 @@ given_up_cases(pa_threaded_mainloop *mainloop, pa_context *context)
     close(other[1]);
 }
 
+/* The loop has no memory for one more call. */
+static pa_defer_event *
+no_call(pa_mainloop_api *api, pa_defer_event_cb_t cb, void *userdata)
+{
+    (void)api;
+    (void)cb;
+    (void)userdata;
+    return NULL;
+}
+
+/* Lets the loop turn until the stream's device has been written to, or has
+ * been taken away, a second at most. */
+static int
+comes_about(pa_threaded_mainloop *mainloop, pa_stream *stream, int taken_away)
+{
+    const struct timespec step = {0, 5 * 1000 * 1000};
+    int waited, so = 0;
+
+    for (waited = 0; !so && waited < 1000; waited += 5)
+    {
+        pa_threaded_mainloop_unlock(mainloop);
+        nanosleep(&step, NULL);
+        pa_threaded_mainloop_lock(mainloop);
+        so = taken_away ? stream->pcm == NULL : __sync_fetch_and_add(&writei_frames, 0) > 0;
+    }
+    return so;
+}
+
+/*
+ * Two things are done on the loop's next turn and not where they come up: a
+ * device that has not started is written to, and a dead device is taken away.
+ * The loop is asked for that turn with a call of its own, which takes memory.
+ * Without memory the turn is made all the same: such a device need not say
+ * anything through its descriptor, and nobody else would come back to it.
+ */
+static void
+no_call_cases(pa_threaded_mainloop *mainloop, pa_context *context)
+{
+    pa_mainloop_api *api = context->api;
+    pa_defer_event *(*defer_new)(pa_mainloop_api *, pa_defer_event_cb_t, void *) = api->defer_new;
+    pa_stream *stream;
+    unsigned tries;
+    int tick[2];
+
+    check("no call: pipe", pipe(tick), 0);
+    check("no call: the loop starts", pa_threaded_mainloop_start(mainloop), 0);
+    pa_threaded_mainloop_lock(mainloop);
+    stream = ran_empty_stream(context, "no call: the first write");
+    device_descriptor(context, stream, tick[0]);
+    shim_stream_set_output(stream, 0);
+    stream->pcm_started = 0;
+    pcm_state = SND_PCM_STATE_PREPARED;
+    pcm_avail = 1024;
+    writei_frames = 0;
+    api->defer_new = no_call;
+    stream_output_on(stream);
+    api->defer_new = defer_new;
+    check("no call: a device that says nothing is written to", comes_about(mainloop, stream, 0), 1);
+
+    /* Turned off before that turn, it is left alone. */
+    shim_stream_set_output(stream, 0);
+    stream->pcm_started = 0;
+    pcm_state = SND_PCM_STATE_PREPARED;
+    writei_frames = 0;
+    api->defer_new = no_call;
+    check("no call: a write", pa_stream_write(stream, dead_piece, sizeof(dead_piece), NULL, 0, PA_SEEK_RELATIVE), 0);
+    stream_output_on(stream);
+    api->defer_new = defer_new;
+    shim_stream_set_output(stream, 0);
+    check("no call: turned off again, it is not", comes_about(mainloop, stream, 0), 0);
+
+    /* The device is dead and its descriptor says nothing of it. */
+    shim_stream_set_output(stream, 1);
+    pcm_state = SND_PCM_STATE_RUNNING;
+    pcm_avail = -EIO;
+    avail_after_prepare = -EIO;
+    tries = open_calls;
+    api->defer_new = no_call;
+    shim_stream_poll_error(stream);
+    api->defer_new = defer_new;
+    check("no call: the dead device is there yet", stream->pcm != NULL, 1);
+    check("no call: it is taken away", comes_about(mainloop, stream, 1), 1);
+    check("no call: the stream waits for another", stream->acquire_ev != NULL || open_calls > tries, 1);
+    pa_stream_disconnect(stream);
+    pa_stream_unref(stream);
+    pa_threaded_mainloop_unlock(mainloop);
+    pa_threaded_mainloop_stop(mainloop);
+    closes_done();
+    close(tick[0]);
+    close(tick[1]);
+}
+
 static unsigned let_go_of;
 
 /* A client that is done with its stream when it is first told anything of it.
@@ -4666,6 +4758,8 @@ int main(int argc, char **argv)
         config_held_cases();
     else if (argc == 2 && strcmp(argv[1], "interrupted") == 0)
         interrupted_cases(context);
+    else if (argc == 2 && strcmp(argv[1], "no-call") == 0)
+        no_call_cases(mainloop, context);
     else if (argc == 2 && strcmp(argv[1], "let-go-in-call") == 0)
         let_go_in_call_cases(context);
     else if (argc == 2 && strcmp(argv[1], "given-up") == 0)
