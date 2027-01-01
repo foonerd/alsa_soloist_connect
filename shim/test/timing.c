@@ -42,9 +42,19 @@ static unsigned writei_frames;
 static unsigned writei_sound;
 static size_t writei_frame_size;
 
+/* So many of the calls that come next are interrupted. */
+static int avail_interrupted;
+static int writei_interrupted;
+static int delay_interrupted;
+static int prepare_interrupted;
+
 int __wrap_snd_pcm_delay(snd_pcm_t *pcm, snd_pcm_sframes_t *delay)
 {
     (void)pcm;
+    if (delay_interrupted) {
+        delay_interrupted--;
+        return -EINTR;
+    }
     delay_calls++;
     if (delay_finds_dry) {
         delay_finds_dry = 0;
@@ -60,6 +70,10 @@ __wrap_snd_pcm_avail(snd_pcm_t *pcm)
 {
     (void)pcm;
     __sync_fetch_and_add(&avail_calls, 1);
+    if (avail_interrupted) {
+        avail_interrupted--;
+        return -EINTR;
+    }
     return pcm_avail;
 }
 
@@ -103,6 +117,10 @@ static int prepare_error;
 int __wrap_snd_pcm_prepare(snd_pcm_t *pcm)
 {
     (void)pcm;
+    if (prepare_interrupted) {
+        prepare_interrupted--;
+        return -EINTR;
+    }
     prepare_calls++;
     if (prepare_error)
         return prepare_error;
@@ -122,6 +140,10 @@ __wrap_snd_pcm_writei(snd_pcm_t *pcm, const void *buffer,
     size_t k;
 
     (void)pcm;
+    if (writei_interrupted) {
+        writei_interrupted--;
+        return -EINTR;
+    }
     /* What the device is given: how much, and whether any of it is sound. */
     __sync_fetch_and_add(&writei_frames, (unsigned)frames);
     for (k = 0; k < (size_t)frames * writei_frame_size; k++)
@@ -3679,6 +3701,95 @@ config_held_cases(void)
 #endif
 }
 
+/*
+ * A call to the device that a signal interrupts has done nothing, and the
+ * device is as it was: the library makes the call again. The device plays on
+ * with what it holds. It is not prepared, which would throw that away, and
+ * not opened again, and the client is told what it would have been told.
+ */
+static void
+interrupted_cases(pa_context *context)
+{
+    const size_t one = sizeof(dead_piece);
+    const size_t fs = 2 * sizeof(float);
+    pa_stream *stream;
+    unsigned frames, prepares, closes;
+    int64_t told;
+    size_t held;
+
+    keep_begin(context);
+    stream = playing_stream(context, "interrupted");
+    check("write", pa_stream_write(stream, dead_piece, one, NULL, 0, PA_SEEK_RELATIVE), 0);
+    keep_end(context);
+    pcm_state = SND_PCM_STATE_RUNNING;
+    pcm_avail = 64;
+    prepares = prepare_calls;
+    closes = close_calls;
+    held = ring_readable(stream->rb);
+
+    frames = writei_frames;
+    writei_interrupted = 2;
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("write interrupted: it was", writei_interrupted, 0);
+    check("write interrupted: the device is not prepared", prepare_calls - prepares, 0);
+    check("write interrupted: the device is given it once", writei_frames - frames, 64);
+    check("write interrupted: the library lets go of it once", held - ring_readable(stream->rb), 64 * fs);
+
+    frames = writei_frames;
+    avail_interrupted = 2;
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("room interrupted: it was", avail_interrupted, 0);
+    check("room interrupted: the device is not prepared", prepare_calls - prepares, 0);
+    check("room interrupted: the device is written to", writei_frames - frames, 64);
+
+    /* The position: a running device that does not say what it holds is
+     * taken to hold nothing, and that is not what an interruption says. */
+    pcm_delay = 128;
+    shim_stream_update_timing(stream);
+    told = stream->timing.read_index;
+    delay_interrupted = 2;
+    shim_stream_update_timing(stream);
+    check("position interrupted: it was", delay_interrupted, 0);
+    check("position interrupted: the client is told the same", stream->timing.read_index, told);
+
+    /* A flush asks the device too, to see whether it is dead. */
+    avail_interrupted = 2;
+    run_operation(stream, flush_run, 0);
+    check("flush interrupted: it was", avail_interrupted, 0);
+    check("flush interrupted: the device is not given up", stream->reopen_due, 0);
+
+    /* Paused, a device that runs is kept fed with silence. */
+    run_operation(stream, cork_run, 1);
+    pcm_state = SND_PCM_STATE_RUNNING;
+    writei_interrupted = 2;
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("silence interrupted: it was", writei_interrupted, 0);
+    check("silence interrupted: the device is not prepared", prepare_calls - prepares, 0);
+
+    /* A device that ran empty is prepared, and is the same device after. */
+    pcm_state = SND_PCM_STATE_XRUN;
+    prepare_interrupted = 2;
+    check("prepare interrupted: the device is recovered", stream_prepare(stream), 0);
+    check("prepare interrupted: it was", prepare_interrupted, 0);
+    check("prepare interrupted: it was prepared once", prepare_calls - prepares, 1);
+
+    /* One that answers so whatever it is asked has failed: the library does
+     * not ask for ever, and takes the device away. */
+    avail_interrupted = 1000;
+    prepare_interrupted = 1000;
+    io_cb(context->api, NULL, -1, PA_IO_EVENT_OUTPUT, stream);
+    check("always interrupted: the device is given up", stream->reopen_due, 1);
+    check("always interrupted: it was asked a few times", avail_interrupted > 900 && prepare_interrupted > 900, 1);
+    avail_interrupted = 0;
+    prepare_interrupted = 0;
+
+    closes_done();
+    check("the device was not closed before", close_calls - closes, 0);
+    check("disconnect", pa_stream_disconnect(stream), 0);
+    pa_stream_unref(stream);
+    closes_done();
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -3724,6 +3835,8 @@ int main(int argc, char **argv)
         turned_off_cases(mainloop, context);
     else if (argc == 2 && strcmp(argv[1], "config-held") == 0)
         config_held_cases();
+    else if (argc == 2 && strcmp(argv[1], "interrupted") == 0)
+        interrupted_cases(context);
     else
         return 2;
     pa_context_unref(context);

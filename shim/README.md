@@ -751,7 +751,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Twenty-nine tests. Nineteen use controlled ALSA responses without opening
+Thirty tests. Twenty use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -865,9 +865,13 @@ an audio device:
 - the lookup before an open: each search is made on a configuration
   that was handed out held, and it is let go on every way out, the
   device found or not; where none is handed out the error is told and
-  nothing is searched.
+  nothing is searched;
+- a call to the device that a signal interrupts (the write, the question
+  for the room and for the position, the prepare): it is made again, the
+  device is neither prepared nor given up and is given everything once; a
+  device that answers so every time is asked a few times and given up.
 
-Three of the nineteen are a second build of the same program without
+Three of the twenty are a second build of the same program without
 the two calls of alsa-lib 1.1.2, which is how the library finds an older
 alsa-lib: the lookup updates the configuration and goes by the global
 one, and the tests of a card that is waited for and of a device that

@@ -54,6 +54,63 @@ static void stream_unwatch_yield(pa_stream *s);
 static void stream_arm_underflow(pa_stream *s);
 static void stream_cancel_underflow(pa_stream *s);
 
+/*
+ * A call to the device that a signal interrupts has done nothing, and the
+ * device is as it was: the call is made again. Taken for a failure, it would
+ * have a device prepared that plays, which throws away what it holds. The
+ * loop's lock is held here, so a plug-in that answers so whatever it is asked
+ * is asked a few times and no more, and then has failed.
+ */
+#define INTERRUPTED_TRIES 8
+
+static snd_pcm_sframes_t
+device_avail(snd_pcm_t *pcm)
+{
+    int tries = INTERRUPTED_TRIES;
+    snd_pcm_sframes_t avail;
+
+    do
+        avail = snd_pcm_avail(pcm);
+    while (avail == -EINTR && --tries > 0);
+    return avail;
+}
+
+static int
+device_delay(snd_pcm_t *pcm, snd_pcm_sframes_t *delay)
+{
+    int tries = INTERRUPTED_TRIES;
+    int err;
+
+    do
+        err = snd_pcm_delay(pcm, delay);
+    while (err == -EINTR && --tries > 0);
+    return err;
+}
+
+static snd_pcm_sframes_t
+device_writei(snd_pcm_t *pcm, const void *frames, snd_pcm_uframes_t count)
+{
+    int tries = INTERRUPTED_TRIES;
+    snd_pcm_sframes_t wr;
+
+    do
+        wr = snd_pcm_writei(pcm, frames, count);
+    while (wr == -EINTR && --tries > 0);
+    return wr;
+}
+
+static int
+device_prepare(snd_pcm_t *pcm)
+{
+    int tries = INTERRUPTED_TRIES;
+    int err;
+
+    do
+        err = snd_pcm_prepare(pcm);
+    while (err == -EINTR && --tries > 0);
+    return err;
+}
+
 static void
 adjust_attr(pa_stream *s, const pa_buffer_attr *in)
 {
@@ -296,13 +353,13 @@ stream_prepare(pa_stream *s)
     if (ran_empty && s->clock_running && !s->paused)
         stream_played_bytes(s);
     stream_clock_freeze(s);
-    if (snd_pcm_prepare(s->pcm) < 0) {
+    if (device_prepare(s->pcm) < 0) {
         shim_log("pcm prepare failed\n");
         shim_stream_set_output(s, 0);
         return -1;
     }
     s->pcm_started = 0;
-    avail = snd_pcm_avail(s->pcm);
+    avail = device_avail(s->pcm);
     if (avail < 0) {
         /* prepare on the switcher leaves volumioOutput dead (Motivo).
          * This is the one underflow of the spell: the latch is taken so a
@@ -363,7 +420,7 @@ io_cb(pa_mainloop_api *a, pa_io_event *e, int fd, pa_io_event_flags_t events,
     fs = shim_frame_size(&s->ss);
     if (fs == 0 || !s->io_buf || !s->alsa_fs)
         return;
-    avail = snd_pcm_avail(s->pcm);
+    avail = device_avail(s->pcm);
     if (avail < 0) {
         if (avail == -EBADFD || avail == -EAGAIN)
             return;
@@ -411,7 +468,7 @@ io_cb(pa_mainloop_api *a, pa_io_event *e, int fd, pa_io_event_flags_t events,
             return;
         }
         memset(s->io_buf, 0, (size_t)avail * s->alsa_fs);
-        wr = snd_pcm_writei(s->pcm, s->io_buf, (snd_pcm_uframes_t)avail);
+        wr = device_writei(s->pcm, s->io_buf, (snd_pcm_uframes_t)avail);
         if (wr > 0)
             s->unfed = 0;
         if (wr < 0 && wr != -EAGAIN && stream_prepare(s) < 0)
@@ -431,7 +488,7 @@ io_cb(pa_mainloop_api *a, pa_io_event *e, int fd, pa_io_event_flags_t events,
     shim_apply_trim(s->io_buf, got, &s->ss);
     shim_convert_to_alsa(s->io_buf, got / fs, s->ss.channels, s->ss.format,
                          s->alsa_fmt);
-    wr = snd_pcm_writei(s->pcm, s->io_buf, got / fs);
+    wr = device_writei(s->pcm, s->io_buf, got / fs);
     if (wr < 0 && wr != -EAGAIN) {
         shim_log("writei %s, avail=%ld\n", snd_strerror((int)wr), (long)avail);
         if (stream_prepare(s) < 0)
@@ -535,7 +592,7 @@ underflow_check(pa_mainloop_api *a, pa_time_event *e, const struct timeval *tv,
         return;
     if (snd_pcm_state(s->pcm) != SND_PCM_STATE_RUNNING)
         dry = 1;
-    else if (snd_pcm_delay(s->pcm, &delay) != 0 || delay <= 0)
+    else if (device_delay(s->pcm, &delay) != 0 || delay <= 0)
         dry = 1;
     else if (stream_dry_elapsed_ms(s) >= (long)stream_dry_cap_ms(s))
         dry = 1;
@@ -564,7 +621,7 @@ stream_arm_underflow(pa_stream *s)
     if (s->underflow_sent || s->underflow_ev || s->paused || !s->pcm)
         return;
     gettimeofday(&s->dry_since, NULL);
-    if (snd_pcm_delay(s->pcm, &delay) == 0) {
+    if (device_delay(s->pcm, &delay) == 0) {
         s->dry_last_delay = delay > 0 ? delay : 0;
         s->dry_wait_ms = stream_delay_ms(s, delay) + SHIM_UNDERFLOW_MARGIN_MS;
     } else {
@@ -1021,7 +1078,7 @@ open_device(struct opening *o)
     snd_pcm_sw_params(o->pcm, sw);
     snd_pcm_sw_params_free(sw);
     o->refused = "the device is not prepared";
-    if (snd_pcm_prepare(o->pcm) < 0)
+    if (device_prepare(o->pcm) < 0)
         goto out;
     o->refused = NULL;
 out:
@@ -1711,7 +1768,7 @@ stream_output_on(pa_stream *s)
     size_t fs = shim_frame_size(&s->ss);
 
     if (s->unfed && s->pcm && s->rb && fs && ring_readable(s->rb) >= fs &&
-        snd_pcm_avail(s->pcm) >= 0 &&
+        device_avail(s->pcm) >= 0 &&
         snd_pcm_state(s->pcm) == SND_PCM_STATE_RUNNING)
         s->unfed = 0;
     shim_stream_set_output(s, 1);
@@ -1847,7 +1904,7 @@ stream_sample_played(pa_stream *s, int must_tell)
         return s->clock_last_played_bytes;
 
     queued = ring_readable(s->rb);
-    if (s->pcm && snd_pcm_delay(s->pcm, &delay) == 0) {
+    if (s->pcm && device_delay(s->pcm, &delay) == 0) {
         if (delay > 0)
             queued += (size_t)delay * fs;
     } else if (stream_silent_device_stands(s, must_tell)) {
@@ -2132,7 +2189,7 @@ flush_run(pa_operation *op)
      * once. The wait for its replacement is the first of the row.
      */
     if (s->pcm) {
-        av = snd_pcm_avail(s->pcm);
+        av = device_avail(s->pcm);
         failed = s->reopen_due || (av < 0 && av != -EAGAIN && av != -EBADFD);
         dead = failed || s->drop_unsafe;
         if (dead && !failed)
