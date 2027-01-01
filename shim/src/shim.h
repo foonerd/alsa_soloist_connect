@@ -46,6 +46,7 @@ struct pa_io_event {
 struct pa_time_event {
     pa_mainloop *m;
     struct timeval when;
+    int armed; /* it has a time, and has not fired since it was given it */
     pa_time_event_cb_t cb;
     void *userdata;
     int dead;

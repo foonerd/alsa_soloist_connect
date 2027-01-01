@@ -156,6 +156,15 @@ api_io_set_destroy(pa_io_event *e, pa_io_event_destroy_cb_t cb)
     (void)cb;
 }
 
+/* A timer fires once for each time it is given; given none, it waits. */
+static void
+time_set(pa_time_event *e, const struct timeval *tv)
+{
+    e->armed = tv != NULL;
+    if (tv)
+        e->when = *tv;
+}
+
 static pa_time_event *
 api_time_new(pa_mainloop_api *a, const struct timeval *tv,
              pa_time_event_cb_t cb, void *userdata)
@@ -164,7 +173,7 @@ api_time_new(pa_mainloop_api *a, const struct timeval *tv,
     pa_time_event *e = calloc(1, sizeof(*e));
 
     e->m = m;
-    e->when = *tv;
+    time_set(e, tv);
     e->cb = cb;
     e->userdata = userdata;
     m->te = realloc(m->te, (size_t)(m->nte + 1) * sizeof(*m->te));
@@ -176,8 +185,7 @@ api_time_new(pa_mainloop_api *a, const struct timeval *tv,
 static void
 api_time_restart(pa_time_event *e, const struct timeval *tv)
 {
-    e->when = *tv;
-    e->dead = 0;
+    time_set(e, tv);
     shim_wakeup(e->m);
 }
 
@@ -336,6 +344,7 @@ mainloop_iterate(pa_mainloop *m, int block)
     pa_io_event **isnap = NULL;
     int nfds, i, k, timeout, n, nio, err;
     struct timeval now;
+    int nte;
 
     collect_dead_times(m);
     dispatch_defers(m);
@@ -385,7 +394,7 @@ mainloop_iterate(pa_mainloop *m, int block)
         pa_time_event *e = m->te[i];
         long long us;
 
-        if (e->dead)
+        if (e->dead || !e->armed)
             continue;
         us = (long long)(e->when.tv_sec - now.tv_sec) * 1000000 +
              (long long)(e->when.tv_usec - now.tv_usec);
@@ -421,15 +430,21 @@ mainloop_iterate(pa_mainloop *m, int block)
         return -2;
     }
 
+    /* A timer that is made meanwhile is looked at on the next turn, due or
+     * not: between two turns another thread can have the lock. */
     gettimeofday(&now, NULL);
-    for (i = 0; i < m->nte; i++) {
+    nte = m->nte;
+    for (i = 0; i < nte; i++) {
         pa_time_event *e = m->te[i];
 
-        if (e->dead || !e->cb)
+        if (e->dead || !e->armed || !e->cb)
             continue;
         if (e->when.tv_sec < now.tv_sec ||
             (e->when.tv_sec == now.tv_sec && e->when.tv_usec <= now.tv_usec)) {
-            e->cb(&m->api, e, &e->when, e->userdata);
+            const struct timeval when = e->when;
+
+            e->armed = 0;
+            e->cb(&m->api, e, &when, e->userdata);
         }
     }
 

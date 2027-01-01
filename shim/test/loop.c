@@ -15,6 +15,7 @@
  *                                 after its start
  *   shim_loop_test log-threads    four threads make calls that the
  *                                 diagnostics write a line for
+ *   shim_loop_test timer-once     timers of the program's own
  *
  * All but stop-own and unlock-other, which are calls a PulseAudio library
  * does not allow, give the same answers with such a library.
@@ -29,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -335,6 +337,128 @@ log_threads(void)
     check("and that it is not written any more is said once", no_more, 1);
 }
 
+static struct timeval
+in_ms(long ms)
+{
+    struct timeval tv;
+
+    gettimeofday(&tv, NULL);
+    tv.tv_sec += ms / 1000;
+    tv.tv_usec += (ms % 1000) * 1000;
+    if (tv.tv_usec >= 1000000) {
+        tv.tv_sec++;
+        tv.tv_usec -= 1000000;
+    }
+    return tv;
+}
+
+static int fired;
+static int fires_more;
+
+/* Counts, and sets itself anew for as often as it is told to. */
+static void
+timer_due(pa_mainloop_api *api, pa_time_event *event, const struct timeval *tv,
+          void *userdata)
+{
+    const struct timeval next = in_ms(10);
+
+    fired++;
+    if (fires_more > 0) {
+        fires_more--;
+        api->time_restart(event, &next);
+    }
+}
+
+/* Each is due already when it is made, and makes the next one. */
+static void
+timer_follows(pa_mainloop_api *api, pa_time_event *event, const struct timeval *tv,
+              void *userdata)
+{
+    const struct timeval past = { 0, 0 };
+
+    api->time_free(event);
+    fired++;
+    if (now_ms() < *(const int64_t *)userdata)
+        api->time_new(api, &past, timer_follows, userdata);
+}
+
+/* How often the timer fires in this time. */
+static int
+fires_within(long ms)
+{
+    int count;
+
+    pa_threaded_mainloop_lock(loop);
+    fired = 0;
+    pa_threaded_mainloop_unlock(loop);
+    sleep_ms(ms);
+    pa_threaded_mainloop_lock(loop);
+    count = fired;
+    pa_threaded_mainloop_unlock(loop);
+    return count;
+}
+
+/*
+ * A timer of the program's own, made through the loop's interface, fires
+ * once. It fires again when it is set again, and one without a time waits
+ * until it is given one.
+ */
+static void
+timer_once(void)
+{
+    pa_mainloop_api *api = pa_threaded_mainloop_get_api(loop);
+    static int64_t until;
+    struct timeval when;
+    pa_time_event *event;
+    int64_t from;
+
+    pa_threaded_mainloop_lock(loop);
+    when = in_ms(50);
+    event = api->time_new(api, &when, timer_due, NULL);
+    pa_threaded_mainloop_unlock(loop);
+    check("a timer that is not freed fires once", fires_within(400), 1);
+
+    pa_threaded_mainloop_lock(loop);
+    fires_more = 4;
+    when = in_ms(20);
+    api->time_restart(event, &when);
+    pa_threaded_mainloop_unlock(loop);
+    check("set again, by itself too, it fires each time", fires_within(400), 5);
+
+    /* The loop goes on between timers that are due at once: another thread
+     * has the lock, and a stop would be heard. */
+    pa_threaded_mainloop_lock(loop);
+    until = now_ms() + 1000;
+    when = in_ms(0);
+    api->time_new(api, &when, timer_follows, &until);
+    pa_threaded_mainloop_unlock(loop);
+    sleep_ms(50);
+    from = now_ms();
+    check("timers that are due at once: the lock can be had", lock_is_free() && now_ms() - from < 500, 1);
+    sleep_ms(1100);
+
+    pa_threaded_mainloop_lock(loop);
+    when = in_ms(50);
+    api->time_restart(event, &when);
+    api->time_restart(event, NULL);
+    pa_threaded_mainloop_unlock(loop);
+    check("set to no time, it does not fire", fires_within(200), 0);
+
+    pa_threaded_mainloop_lock(loop);
+    api->time_free(event);
+    event = api->time_new(api, NULL, timer_due, NULL);
+    pa_threaded_mainloop_unlock(loop);
+    check("made without a time, it does not fire", fires_within(200), 0);
+    pa_threaded_mainloop_lock(loop);
+    when = in_ms(20);
+    api->time_restart(event, &when);
+    pa_threaded_mainloop_unlock(loop);
+    check("until it is given one", fires_within(200), 1);
+    pa_threaded_mainloop_lock(loop);
+    api->time_free(event);
+    pa_threaded_mainloop_unlock(loop);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -350,6 +474,7 @@ main(int argc, char **argv)
         { "stop-long", stop_long },
         { "signal-early", signal_early },
         { "log-threads", log_threads },
+        { "timer-once", timer_once },
     };
     sigset_t waited;
     size_t i;
