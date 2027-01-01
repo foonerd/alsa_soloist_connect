@@ -236,6 +236,7 @@ void shim_scrub_cmdline_secrets(void);
 void shim_api(const char *fn);
 void shim_api_hot(const char *fn);
 void shim_wakeup(pa_mainloop *m);
+int shim_own_loop(const pa_mainloop_api *a);
 int shim_forked(const pa_mainloop_api *a);
 pa_operation *shim_op_launch(pa_operation *op);
 int shim_defer_held(pa_mainloop_api *api, pa_defer_event_cb_t cb, void *userdata,

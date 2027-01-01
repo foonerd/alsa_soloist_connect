@@ -710,6 +710,14 @@ pa_threaded_mainloop_free(pa_threaded_mainloop *tm)
     free(tm);
 }
 
+/* Whether the loop is one this library made. A client may have its own behind
+ * the same interface, with other data behind it. */
+int
+shim_own_loop(const pa_mainloop_api *a)
+{
+    return a && a->io_new == api_io_new;
+}
+
 /* Whether the caller is a copy of the process that made the loop. The loop's
  * thread is not in the copy, and nothing it connects would ever run. */
 int
@@ -912,9 +920,7 @@ op_never_ran(void *userdata)
 /*
  * A call for the loop's next turn that holds something until it has been
  * made. Should the loop be freed before it made the call, let_go is called
- * in its place. Only this library's own loop does that: on a loop the
- * client brought, the call is deferred as any other. 0 when there is no
- * memory for it: it will not be made.
+ * in its place. 0 when there is no memory for it: it will not be made.
  */
 int
 shim_defer_held(pa_mainloop_api *api, pa_defer_event_cb_t cb, void *userdata,

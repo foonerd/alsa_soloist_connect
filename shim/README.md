@@ -43,8 +43,9 @@ PulseAudio client started from it.
 
 The library is not a Pulse server, not apulse and not a general
 PulseAudio replacement. `libpulse-simple` and `libpulse-mainloop-glib` are
-not built; Soloist does not use them. Runtime link is `libasound` and
-libc only. The licence is MIT. Soloist itself is not part of it; you
+not built; Soloist does not use them. A context is made on the threaded
+loop of this library and on no other: for a loop of the client's own
+`pa_context_new` returns NULL. Runtime link is `libasound` and libc only. The licence is MIT. Soloist itself is not part of it; you
 fetch Soloist from Spotify as you do now.
 
 The list in `ABI.txt` was taken from Soloist 1.3.7 and is the same in
@@ -797,7 +798,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Fifty-two tests. Thirty-two use controlled ALSA responses without opening
+Fifty-three tests. Thirty-three use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -932,6 +933,7 @@ an audio device:
   the event of its device is told nothing after that, nor is one that the
   client made in the same call;
 - an operation that two threads let go of at once: each time is counted;
+- a loop that the library did not make, for which there is no context;
 - a loop that has no memory for a call of the library: the first write to a
   device is made, and a dead device is taken away, all the same;
 - a client that lets go of its stream, or of the context, in a call the

@@ -58,9 +58,14 @@ SHIM_EXPORT
 pa_context *
 pa_context_new(pa_mainloop_api *api, const char *name)
 {
-    pa_context *c = calloc(1, sizeof(*c));
+    pa_context *c;
 
     shim_api("pa_context_new");
+    if (!shim_own_loop(api)) {
+        shim_log("no context: the loop is not one this library made\n");
+        return NULL;
+    }
+    c = calloc(1, sizeof(*c));
     if (!c)
         return NULL;
     c->ref = 1;

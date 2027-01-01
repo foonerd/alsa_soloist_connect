@@ -3944,6 +3944,48 @@ given_up_cases(pa_threaded_mainloop *mainloop, pa_context *context)
     close(other[1]);
 }
 
+static pa_io_event *
+own_io_new(pa_mainloop_api *api, int fd, pa_io_event_flags_t events,
+           pa_io_event_cb_t cb, void *userdata)
+{
+    (void)api;
+    (void)fd;
+    (void)events;
+    (void)cb;
+    (void)userdata;
+    return NULL;
+}
+
+/*
+ * A client may have a loop of its own behind the same interface. The library
+ * plays on the loop it makes: what it keeps of the loop is not in that one,
+ * and it says so at the context instead of taking the client's memory for it.
+ */
+static void
+own_loop_cases(pa_context *context)
+{
+    pa_mainloop_api own = *context->api;
+    pa_context *other;
+
+    own.userdata = malloc(1);
+    own.io_new = own_io_new;
+    other = pa_context_new(&own, "a loop of the client's own");
+    check("own loop: no context is made for it", other != NULL, 0);
+    if (other)
+    {
+        pa_context_connect(other, NULL, PA_CONTEXT_NOFLAGS, NULL);
+        pa_context_unref(other);
+    }
+    free(own.userdata);
+    other = pa_context_new(NULL, "no loop");
+    check("own loop: nor without a loop", other != NULL, 0);
+    if (other)
+        pa_context_unref(other);
+    other = pa_context_new(context->api, "the library's loop");
+    check("own loop: one is for the library's", other != NULL, 1);
+    pa_context_unref(other);
+}
+
 /* The loop has no memory for one more call. */
 static pa_defer_event *
 no_call(pa_mainloop_api *api, pa_defer_event_cb_t cb, void *userdata)
@@ -4758,6 +4800,8 @@ int main(int argc, char **argv)
         config_held_cases();
     else if (argc == 2 && strcmp(argv[1], "interrupted") == 0)
         interrupted_cases(context);
+    else if (argc == 2 && strcmp(argv[1], "own-loop") == 0)
+        own_loop_cases(context);
     else if (argc == 2 && strcmp(argv[1], "no-call") == 0)
         no_call_cases(mainloop, context);
     else if (argc == 2 && strcmp(argv[1], "let-go-in-call") == 0)

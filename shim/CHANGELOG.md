@@ -45,6 +45,7 @@ All notable changes to the Soloist ALSA shim, `libpulse.so.0` for Spotify Solois
 - **The key is hidden also after a name that looks like its option.** With a player named `-k`, `-n -k --api-key KEY` had the library overwrite the option's name and leave the key readable.
 - **A slow card is not left open and forgotten.** An open that takes longer than half a second is looked after by a timer. Without memory for that timer nobody took the card when it came, and a paused stream kept it when another program asked for it. The card is closed as it comes then, and opened again at the next try.
 - **Playback starts, and a dead card is replaced, also when memory is short.** Both are done on the loop's next turn, and asking for that turn takes a few bytes. Without them a card that says it is ready only once it runs was never started, and a dead card that does not report its death was kept. The loop looks itself now. New test `timing-no-call`.
+- **A loop that is not the library's own is refused.** `pa_context_new` took any loop, and the first stream that opened a card on a client's own one wrote into that client's memory. It returns NULL for such a loop now. Soloist uses the library's. New test `timing-own-loop`.
 
 ## [0.2.16] - 2027-01-01
 
