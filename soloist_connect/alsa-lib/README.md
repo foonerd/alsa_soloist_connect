@@ -1,26 +1,26 @@
 # This folder goes away on 31 January 2027
 
 These are temporary copies of the Soloist ALSA shim, `libpulse.so.0`, version
-0.2.15. They are here so that installers which still use this old address keep
+0.2.16. They are here so that installers which still use this old address keep
 working while they move.
 
 - The folder is removed from the main branch on 31 January 2027. From then on
   every download from this address fails with 404.
-- The copies stay at 0.2.15. Later versions are published only as releases.
+- The copies stay at 0.2.16. Later versions are published only as releases.
 
 ## Move to the release address
 
 Each release has an address of its own, which does not change:
 
 ```
-https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v0.2.15/libpulse-<arch>.so.0
+https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v0.2.16/libpulse-<arch>.so.0
 ```
 
 `<arch>` is `amd64`, `arm64` or `armhf`. Save the file as `libpulse.so.0`.
 For example, for a 64-bit Raspberry Pi system:
 
 ```
-curl -fL -o libpulse.so.0 https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v0.2.15/libpulse-arm64.so.0
+curl -fL -o libpulse.so.0 https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v0.2.16/libpulse-arm64.so.0
 ```
 
 Newer versions are on the
@@ -33,9 +33,9 @@ The files here are the same bytes as the release files. SHA-256:
 
 | File | SHA-256 |
 | --- | --- |
-| `amd64/libpulse.so.0` | `d719202ee1a286a027071ec8e2db25aaf4171a431249e97c59ec5803fce52d46` |
-| `arm64/libpulse.so.0` | `89dee3be07615f3d76389e456f8ff360e944461dad6c373876149bebf70c4b9e` |
-| `armhf/libpulse.so.0` | `2d1013a83685c9fe3b9737bce0001bd8372e05b12d7e38cd705b2400a9b4eb61` |
+| `amd64/libpulse.so.0` | `098680c765ba681860b89308373329d5057db5314df0bd413a606bc54c4dc3bd` |
+| `arm64/libpulse.so.0` | `dcda8bd8e4a745b17d50afe62fb39df605e217b691af1c475b628281174f07c8` |
+| `armhf/libpulse.so.0` | `e9a347bf6dc21b767229c7b950089564c21e916a21547661f34a1067180666ae` |
 
 ## If you pass the library on
 
