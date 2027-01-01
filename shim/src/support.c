@@ -16,7 +16,8 @@
  * The constructor runs before main(), so this must not scrub in the
  * constructor itself. First pa_* is too late: an idle daemon still shows the
  * secret in logsubmit. Sleep after load, then overwrite the slot. Do not log
- * the real value.
+ * the real value. The environment waits as well: a shell that starts Soloist
+ * may have the library loaded too, and has yet to read the key from there.
  */
 #define SHIM_API_KEY_DECOY "nice-try-logsubmit"
 #define SHIM_API_KEY_SCRUB_DELAY_US 2000000
@@ -126,9 +127,11 @@ shim_scrub_cmdline_secrets(void)
     char *p;
     size_t n;
 
-    if (done)
+    /* By one thread: the one that wakes after the load, or the first that
+     * makes a call. */
+    if (__atomic_load_n(&done, __ATOMIC_RELAXED) ||
+        __atomic_exchange_n(&done, 1, __ATOMIC_RELAXED))
         return;
-    done = 1;
 
     if (find_own_memory(&m) == 0) {
         for (p = m.args; p < m.args_end; p = next) {
@@ -198,24 +201,49 @@ shim_start_cmdline_scrub(void)
     pthread_attr_destroy(&attr);
 }
 
+/* Whether the diagnostics are on. Looked up once; threads that look at the
+ * same time find the same. */
+static int
+shim_log_on(void)
+{
+    static int known;
+    int on = __atomic_load_n(&known, __ATOMIC_RELAXED);
+
+    if (!on) {
+        const char *e = getenv("APULSE_DIAG");
+
+        on = e && e[0] && e[0] != '0' ? 1 : -1;
+        __atomic_store_n(&known, on, __ATOMIC_RELAXED);
+    }
+    return on > 0;
+}
+
+/* A line goes out in one piece: another thread, of the library or of the
+ * program, may write at the same moment. One that is too long is cut. */
 void
 shim_log(const char *fmt, ...)
 {
-    static int once, on;
+    static const char prefix[] = "soloist-shim: ";
+    const size_t begins = sizeof(prefix) - 1;
+    char line[1024];
+    size_t n;
+    int said;
     va_list ap;
 
-    if (!once) {
-        const char *e = getenv("APULSE_DIAG");
-
-        on = e && e[0] && e[0] != '0';
-        once = 1;
-    }
-    if (!on)
+    if (!shim_log_on())
         return;
-    fputs("soloist-shim: ", stderr);
+    memcpy(line, prefix, begins);
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    said = vsnprintf(line + begins, sizeof(line) - begins, fmt, ap);
     va_end(ap);
+    if (said < 0)
+        return;
+    n = begins + (size_t)said;
+    if (n >= sizeof(line)) {
+        n = sizeof(line) - 1;
+        line[n - 1] = '\n';
+    }
+    fwrite(line, 1, n, stderr);
     fflush(stderr);
 }
 
@@ -227,37 +255,37 @@ shim_api(const char *fn)
         shim_log("%s\n", fn);
 }
 
+/* A call that comes often is written eight times, all threads together. */
 void
 shim_api_hot(const char *fn)
 {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     static const char *seen[32];
     static int count[32];
     static int n;
     int i;
+    int calls = 1;
 
     shim_scrub_cmdline_secrets();
-    if (!fn)
+    if (!fn || !shim_log_on())
         return;
-    for (i = 0; i < n; i++) {
-        if (seen[i] == fn) {
-            if (count[i] >= 8) {
-                if (count[i] == 8) {
-                    count[i]++;
-                    shim_log("%s (further calls not logged)\n", fn);
-                }
-                return;
-            }
-            count[i]++;
-            shim_log("%s\n", fn);
-            return;
-        }
+    pthread_mutex_lock(&lock);
+    for (i = 0; i < n && seen[i] != fn; i++) {
     }
-    if (n < 32) {
+    if (i < n) {
+        if (count[i] < 10)
+            count[i]++;
+        calls = count[i];
+    } else if (n < 32) {
         seen[n] = fn;
         count[n] = 1;
         n++;
     }
-    shim_log("%s\n", fn);
+    pthread_mutex_unlock(&lock);
+    if (calls < 9)
+        shim_log("%s\n", fn);
+    else if (calls == 9)
+        shim_log("%s (further calls not logged)\n", fn);
 }
 
 const char *

@@ -13,6 +13,8 @@
  *                                 for long
  *   shim_loop_test signal-early   a signal the program waits for, sent right
  *                                 after its start
+ *   shim_loop_test log-threads    four threads make calls that the
+ *                                 diagnostics write a line for
  *
  * All but stop-own and unlock-other, which are calls a PulseAudio library
  * does not allow, give the same answers with such a library.
@@ -264,6 +266,75 @@ signal_early(void)
     check("the program is told of it", sigtimedwait(&waited, NULL, &second), SIGUSR1);
 }
 
+#define LOGGERS 4
+#define LOGGED 500
+
+static void *
+makes_calls(void *unused)
+{
+    int i;
+
+    sem_wait(&began);
+    for (i = 0; i < LOGGED; i++) {
+        pa_threaded_mainloop_get_api(loop);
+        pa_threaded_mainloop_lock(loop);
+        pa_threaded_mainloop_unlock(loop);
+    }
+    sem_post(&ended);
+    return NULL;
+}
+
+/*
+ * Every line of the diagnostics is a line of its own, whoever else writes at
+ * that moment. A call that comes often is written eight times, and a ninth
+ * time to say that it is not written any more: that is counted for all
+ * threads together.
+ */
+static void
+log_threads(void)
+{
+    char name[] = "/tmp/shim-loop-test-XXXXXX";
+    char line[256];
+    int file = mkstemp(name);
+    int kept = dup(STDERR_FILENO);
+    int i, plain = 0, locks = 0, no_more = 0, other = 0;
+    FILE *f;
+
+    if (file < 0 || kept < 0) {
+        fprintf(stderr, "no file for the test\n");
+        exit(2);
+    }
+    dup2(file, STDERR_FILENO);
+    close(file);
+    for (i = 0; i < LOGGERS; i++)
+        run(makes_calls);
+    for (i = 0; i < LOGGERS; i++)
+        sem_post(&began);
+    for (i = 0; i < LOGGERS; i++)
+        while (sem_wait(&ended) != 0) {
+        }
+    dup2(kept, STDERR_FILENO);
+    close(kept);
+    f = fopen(name, "r");
+    while (f && fgets(line, sizeof(line), f)) {
+        if (strcmp(line, "soloist-shim: pa_threaded_mainloop_get_api\n") == 0)
+            plain++;
+        else if (strcmp(line, "soloist-shim: pa_threaded_mainloop_lock\n") == 0)
+            locks++;
+        else if (strcmp(line, "soloist-shim: pa_threaded_mainloop_lock (further calls not logged)\n") == 0)
+            no_more++;
+        else if (strncmp(line, "soloist-shim: pa_threaded_mainloop_unlock", 41) != 0)
+            other++;
+    }
+    if (f)
+        fclose(f);
+    unlink(name);
+    check("each of the calls has its line", plain, LOGGERS * LOGGED);
+    check("no line is broken or mixed with another", other, 0);
+    check("a call that comes often is written eight times", locks, 8);
+    check("and that it is not written any more is said once", no_more, 1);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -278,6 +349,7 @@ main(int argc, char **argv)
         { "signal-all", signal_all },
         { "stop-long", stop_long },
         { "signal-early", signal_early },
+        { "log-threads", log_threads },
     };
     sigset_t waited;
     size_t i;
@@ -294,6 +366,9 @@ main(int argc, char **argv)
         fprintf(stderr, "usage: %s CASE\n", argv[0]);
         return 2;
     }
+    /* Before the library's first line: it looks once. */
+    if (cases[i].run == log_threads)
+        setenv("APULSE_DIAG", "1", 1);
     sem_init(&began, 0, 0);
     sem_init(&ended, 0, 0);
     sem_init(&may_end, 0, 0);
