@@ -3949,6 +3949,53 @@ formats_cases(pa_context *context)
     }
 }
 
+/*
+ * A stream and a volume have 32 channels at most, and what is kept for each
+ * channel is kept in tables of that length. A count beyond it is taken for
+ * neither.
+ */
+static void
+channels_cases(pa_context *context)
+{
+    static const struct { unsigned channels; int made; } streams[] = {
+        {0, 0}, {1, 1}, {2, 1}, {PA_CHANNELS_MAX, 1}, {PA_CHANNELS_MAX + 1, 0}, {255, 0}};
+    static const struct { unsigned channels, kept; } volumes[] = {
+        {1, 1}, {2, 2}, {PA_CHANNELS_MAX, PA_CHANNELS_MAX}, {PA_CHANNELS_MAX + 1, PA_CHANNELS_MAX},
+        {200, PA_CHANNELS_MAX}, {256, PA_CHANNELS_MAX}};
+    pa_cvolume volume;
+    char name[80];
+    size_t k;
+
+    for (k = 0; k < sizeof(streams) / sizeof(streams[0]); k++)
+    {
+        pa_sample_spec spec = {PA_SAMPLE_FLOAT32LE, 44100, (uint8_t)streams[k].channels};
+        pa_stream *stream = pa_stream_new(context, "channels", &spec, NULL);
+
+        snprintf(name, sizeof(name), "channels: a stream of %u", streams[k].channels);
+        check(name, stream != NULL, streams[k].made);
+        if (stream)
+            pa_stream_unref(stream);
+        else
+            check(name, pa_context_errno(context), PA_ERR_INVALID);
+    }
+    for (k = 0; k < sizeof(volumes) / sizeof(volumes[0]); k++)
+    {
+        memset(&volume, 0x55, sizeof(volume));
+        snprintf(name, sizeof(name), "channels: a volume for %u", volumes[k].channels);
+        check(name, pa_cvolume_set(&volume, volumes[k].channels, PA_VOLUME_NORM) == &volume, 1);
+        check(name, volume.channels, volumes[k].kept);
+        check(name, pa_cvolume_avg(&volume), PA_VOLUME_NORM);
+    }
+    /* A volume is half of what its type holds at most, as the header says. */
+    pa_cvolume_set(&volume, 2, PA_VOLUME_MAX + 1U);
+    check("channels: a volume above the largest", volume.values[1], PA_VOLUME_MAX);
+    /* One a program has filled in itself. */
+    volume.channels = PA_CHANNELS_MAX + 1;
+    check("channels: the average of a volume for more than there are", pa_cvolume_avg(&volume), PA_VOLUME_MUTED);
+    volume.channels = 0;
+    check("channels: the average of a volume for none", pa_cvolume_avg(&volume), PA_VOLUME_MUTED);
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -4002,6 +4049,8 @@ int main(int argc, char **argv)
         let_go_by_two_cases(context);
     else if (argc == 2 && strcmp(argv[1], "formats") == 0)
         formats_cases(context);
+    else if (argc == 2 && strcmp(argv[1], "channels") == 0)
+        channels_cases(context);
     else
         return 2;
     pa_context_unref(context);

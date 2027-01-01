@@ -461,10 +461,10 @@ shim_apply_volume(void *buf, size_t bytes, const pa_volume_t *vol,
     if (shim_external_volume() || !buf || !vol || !ss)
         return;
     fs = shim_frame_size(ss);
-    if (fs == 0)
+    if (fs == 0 || ss->channels > PA_CHANNELS_MAX)
         return;
     frames = bytes / fs;
-    for (ch = 0; ch < ss->channels && ch < PA_CHANNELS_MAX; ch++)
+    for (ch = 0; ch < ss->channels; ch++)
         g[ch] = (float)vol[ch] / (float)PA_VOLUME_NORM;
     if (ss->format == PA_SAMPLE_FLOAT32LE) {
         float *p = buf;
@@ -559,8 +559,12 @@ pa_cvolume_set(pa_cvolume *a, unsigned channels, pa_volume_t v)
     shim_api_hot("pa_cvolume_set");
     if (!a)
         return NULL;
+    if (channels > PA_CHANNELS_MAX)
+        channels = PA_CHANNELS_MAX;
+    if (v > PA_VOLUME_MAX)
+        v = PA_VOLUME_MAX;
     a->channels = (uint8_t)channels;
-    for (i = 0; i < channels && i < PA_CHANNELS_MAX; i++)
+    for (i = 0; i < channels; i++)
         a->values[i] = v;
     return a;
 }
@@ -573,7 +577,7 @@ pa_cvolume_avg(const pa_cvolume *a)
     uint64_t s = 0;
 
     shim_api_hot("pa_cvolume_avg");
-    if (!a || !a->channels)
+    if (!a || !a->channels || a->channels > PA_CHANNELS_MAX)
         return PA_VOLUME_MUTED;
     for (i = 0; i < a->channels; i++)
         s += a->values[i];

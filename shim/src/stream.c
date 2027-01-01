@@ -2131,7 +2131,8 @@ pa_stream_new(pa_context *c, const char *name, const pa_sample_spec *ss,
     shim_api("pa_stream_new");
     if (!c)
         return NULL;
-    if (!ss || !ss->rate || !ss->channels || (unsigned)ss->format >= PA_SAMPLE_MAX)
+    if (!ss || !ss->rate || !ss->channels || ss->channels > PA_CHANNELS_MAX ||
+        (unsigned)ss->format >= PA_SAMPLE_MAX)
         err = PA_ERR_INVALID;
     else if (client_format(ss->format) == SND_PCM_FORMAT_UNKNOWN)
         err = PA_ERR_NOTSUPPORTED;
