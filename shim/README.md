@@ -747,6 +747,13 @@ ls build/libpulse.so.0*
 A warning of your compiler does not stop the build. The project's own
 builds add `-DSHIM_WERROR=ON`, with which it does.
 
+The library is compiled with the protections that distributions compile
+theirs with: the stack protector, checked calls of libc, and tables that
+are read-only once it is loaded. Every ALSA function it needs is looked up
+as it is loaded, so a `libasound` that lacks one is named in the error of
+the load; the two it can do without, which came with alsa-lib 1.1.2, stay
+optional. The project's own builds fail if one of these is missing.
+
 The Docker matrix builds the three architectures the releases ship, in
 the same images CI uses:
 

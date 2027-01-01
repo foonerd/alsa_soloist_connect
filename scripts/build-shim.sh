@@ -42,6 +42,22 @@ if ldd "$OUTPUT_DIR/libpulse.so.0" | grep -E 'libpulse\.so|libglib|libpcre'; the
   exit 1
 fi
 
+# What the compiler and the linker put in against a fault in memory. A change
+# of the flags, or of the build image, that loses one of them stops here.
+echo "[+] Hardening:"
+HEADERS="$(readelf -W -l -d "$OUTPUT_DIR/libpulse.so.0")"
+NAMES="$(nm -D --undefined-only "$OUTPUT_DIR/libpulse.so.0")"
+missing=0
+hardened() {
+  if grep -qE "$2" <<< "$3"; then echo "    $1"; else echo "[!] ERROR: not in the library: $1"; missing=1; fi
+}
+hardened "tables read-only once the library is loaded (RELRO)" "GNU_RELRO" "$HEADERS"
+hardened "every name found as the library is loaded (BIND_NOW)" "BIND_NOW|FLAGS_1.*NOW" "$HEADERS"
+hardened "a stack that is not executable" "GNU_STACK .* RW +0x" "$HEADERS"
+hardened "stack protector" "__stack_chk_fail" "$NAMES"
+hardened "checked libc calls (_FORTIFY_SOURCE)" "__[a-z]+_chk" "$NAMES"
+[ "$missing" -eq 0 ] || exit 1
+
 echo "[+] Symbols (pa_*):"
 nm -D "$OUTPUT_DIR/libpulse.so.0" | awk '/ T pa_/ {print $3}' | sort
 echo "[+] Build complete"

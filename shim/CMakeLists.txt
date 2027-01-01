@@ -21,6 +21,39 @@ endif()
 # offsets.
 add_compile_definitions(_TIME_BITS=64 _FILE_OFFSET_BITS=64)
 
+# What the compiler and the linker can put in against a fault in memory: it
+# is found where it happens and ends the program there, and the tables the
+# library is called through cannot be written once it is loaded. Every name
+# the library needs is looked up as it is loaded, so one that the system does
+# not have shows at once and not in the middle of a track. The names it asks
+# for weakly, for the sake of older ALSA libraries, stay optional. A compiler
+# that fortifies by default keeps its own level, and the sanitizers do their
+# own checks.
+include(CheckCCompilerFlag)
+include(CheckCSourceCompiles)
+set(SHIM_HARDENING_COMPILE)
+foreach(flag -fstack-protector-strong -fstack-clash-protection -mbranch-protection=pac-ret)
+    string(MAKE_C_IDENTIFIER "SHIM_HAS${flag}" flag_known)
+    check_c_compiler_flag("-Werror ${flag}" ${flag_known})
+    if(${flag_known})
+        list(APPEND SHIM_HARDENING_COMPILE ${flag})
+    endif()
+endforeach()
+set(SHIM_HARDENING_LINK "-Wl,-z,relro,-z,now,-z,noexecstack")
+if(NOT CMAKE_C_FLAGS MATCHES "-fsanitize=")
+    string(APPEND SHIM_HARDENING_LINK ",-z,defs")
+    set(CMAKE_REQUIRED_FLAGS "-O2")
+    check_c_source_compiles("
+        #ifndef _FORTIFY_SOURCE
+        #error not by default
+        #endif
+        int main(void) { return 0; }" SHIM_FORTIFIED_BY_DEFAULT)
+    unset(CMAKE_REQUIRED_FLAGS)
+    if(NOT SHIM_FORTIFIED_BY_DEFAULT AND NOT CMAKE_C_FLAGS MATCHES "_FORTIFY_SOURCE")
+        list(APPEND SHIM_HARDENING_COMPILE -D_FORTIFY_SOURCE=2)
+    endif()
+endif()
+
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(ALSA REQUIRED alsa)
 
@@ -39,6 +72,7 @@ target_include_directories(pulse PRIVATE
 )
 
 target_link_libraries(pulse PRIVATE ${ALSA_LIBRARIES} m pthread)
+target_compile_options(pulse PRIVATE ${SHIM_HARDENING_COMPILE})
 
 # The library has threads of its own, from the moment it is loaded. A client
 # that loads it and lets go of it again must not take their code away.
@@ -46,7 +80,7 @@ set_target_properties(pulse PROPERTIES
     OUTPUT_NAME pulse
     SOVERSION 0
     VERSION 0.2.16
-    LINK_FLAGS "-Wl,--version-script=${CMAKE_SOURCE_DIR}/pulse.sym -Wl,-z,nodelete"
+    LINK_FLAGS "-Wl,--version-script=${CMAKE_SOURCE_DIR}/pulse.sym -Wl,-z,nodelete ${SHIM_HARDENING_LINK}"
 )
 
 install(TARGETS pulse LIBRARY DESTINATION lib)
@@ -211,12 +245,9 @@ if(BUILD_TESTING)
         set_property(TARGET ${test_target} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--wrap=shim_after_ms")
     endforeach()
 
-    # The tests compile the library's sources the way a distribution that
-    # fortifies by default compiles them (Ubuntu does), so a result that
-    # must be used and is not fails the build of the tests on every system.
-    if(NOT CMAKE_C_FLAGS MATCHES "-fsanitize=")
-        foreach(test_target shim_timing_test shim_timing_test_old_alsa shim_open_test shim_loop_test)
-            target_compile_options(${test_target} PRIVATE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2)
-        endforeach()
-    endif()
+    # The tests that compile the library's sources compile them as the
+    # library is compiled.
+    foreach(test_target shim_timing_test shim_timing_test_old_alsa shim_open_test shim_loop_test shim_memory_test)
+        target_compile_options(${test_target} PRIVATE ${SHIM_HARDENING_COMPILE})
+    endforeach()
 endif()
