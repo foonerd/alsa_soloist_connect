@@ -97,10 +97,11 @@ if(BUILD_TESTING)
     add_test(NAME timing-config-held COMMAND shim_timing_test config-held)
     add_test(NAME timing-interrupted COMMAND shim_timing_test interrupted)
     add_test(NAME timing-given-up COMMAND shim_timing_test given-up)
+    add_test(NAME timing-let-go-by-two COMMAND shim_timing_test let-go-by-two)
     add_test(NAME timing-config-held-old-alsa COMMAND shim_timing_test_old_alsa config-held)
     add_test(NAME timing-waiting-old-alsa COMMAND shim_timing_test_old_alsa waiting)
     add_test(NAME timing-dead-device-old-alsa COMMAND shim_timing_test_old_alsa dead-device)
-    set_tests_properties(timing-completion timing-lifecycle timing-precision timing-drain timing-dryspell timing-idle timing-dead-device timing-pending timing-paused-idle timing-waiting timing-loop-timer timing-first-write timing-held-positions timing-ran-empty timing-turned-off timing-config-held timing-interrupted timing-given-up timing-config-held-old-alsa timing-waiting-old-alsa timing-dead-device-old-alsa PROPERTIES TIMEOUT 30)
+    set_tests_properties(timing-completion timing-lifecycle timing-precision timing-drain timing-dryspell timing-idle timing-dead-device timing-pending timing-paused-idle timing-waiting timing-loop-timer timing-first-write timing-held-positions timing-ran-empty timing-turned-off timing-config-held timing-interrupted timing-given-up timing-let-go-by-two timing-config-held-old-alsa timing-waiting-old-alsa timing-dead-device-old-alsa PROPERTIES TIMEOUT 30)
 
     # The open of the device, against ALSA itself, on a test device that is
     # held at one rate and one period (test/pcm_fixed.c).

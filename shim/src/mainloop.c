@@ -819,7 +819,7 @@ shim_op_launch(pa_operation *op)
 {
     if (!op || !op->api || !op->api->defer_new)
         return;
-    op->ref++;
+    __atomic_add_fetch(&op->ref, 1, __ATOMIC_RELAXED);
     if (op->s)
         op->s->ref++;
     if (op->c)

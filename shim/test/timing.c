@@ -3875,6 +3875,39 @@ given_up_cases(pa_threaded_mainloop *mainloop, pa_context *context)
     close(other[1]);
 }
 
+#define LETS_GO 200000
+
+static void *
+lets_go(void *operation)
+{
+    int i;
+
+    for (i = 0; i < LETS_GO; i++)
+        pa_operation_unref(operation);
+    return NULL;
+}
+
+/*
+ * An operation is let go of by the client and by the loop that carried it
+ * out. A client does it where it has the operation, often after it has given
+ * the lock back, and the loop may do it at that moment.
+ */
+static void
+let_go_by_two_cases(pa_context *context)
+{
+    pa_operation *operation = shim_op_new(context->api, NULL);
+    pthread_t one, two;
+
+    operation->ref += 2 * LETS_GO;
+    check("let go by two: a thread", pthread_create(&one, NULL, lets_go, operation), 0);
+    check("let go by two: another", pthread_create(&two, NULL, lets_go, operation), 0);
+    pthread_join(one, NULL);
+    pthread_join(two, NULL);
+    check("let go by two: each time is counted", operation->ref, 1);
+    if (operation->ref == 1)
+        pa_operation_unref(operation);
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -3924,6 +3957,8 @@ int main(int argc, char **argv)
         interrupted_cases(context);
     else if (argc == 2 && strcmp(argv[1], "given-up") == 0)
         given_up_cases(mainloop, context);
+    else if (argc == 2 && strcmp(argv[1], "let-go-by-two") == 0)
+        let_go_by_two_cases(context);
     else
         return 2;
     pa_context_unref(context);

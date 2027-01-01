@@ -645,7 +645,8 @@ pa_operation_unref(pa_operation *o)
     if (!o)
         return;
     shim_api_hot("pa_operation_unref");
-    if (--o->ref > 0)
+    /* By the client without the lock, maybe, and by the loop meanwhile. */
+    if (__atomic_sub_fetch(&o->ref, 1, __ATOMIC_ACQ_REL) > 0)
         return;
     free(o);
 }
