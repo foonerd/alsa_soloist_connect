@@ -114,13 +114,24 @@ device_prepare(snd_pcm_t *pcm)
     return err;
 }
 
+/*
+ * The least a cap makes of the client's buffer, in milliseconds. The card's
+ * buffer and period are made from it: with one of a few milliseconds no
+ * machine writes in time. A cap of zero is none. The most is no limit to
+ * anything, a cap never makes the buffer longer: it keeps the figure within
+ * its type.
+ */
+#define CAP_LEAST_MS 20
+#define CAP_MOST_MS 1e9
+
+static int setting_cap_said;
+
 static void
 adjust_attr(pa_stream *s, const pa_buffer_attr *in)
 {
     size_t fs = shim_frame_size(&s->ss);
     pa_buffer_attr *a = &s->attr;
-    const char *cap;
-    long ms;
+    double ms;
 
     if (in)
         *a = *in;
@@ -130,13 +141,12 @@ adjust_attr(pa_stream *s, const pa_buffer_attr *in)
         a->maxlength = SHIM_MAXLENGTH;
     if (a->tlength == (uint32_t)-1)
         a->tlength = (uint32_t)pa_usec_to_bytes(2 * 1000 * 1000, &s->ss);
-    cap = getenv("APULSE_MAX_TLENGTH_MS");
-    ms = cap ? strtol(cap, NULL, 10) : 0;
-    if (ms > 0 && fs && s->ss.rate) {
-        uint32_t c = (uint32_t)pa_usec_to_bytes((pa_usec_t)ms * 1000, &s->ss);
+    if (shim_setting("APULSE_MAX_TLENGTH_MS", CAP_LEAST_MS, CAP_MOST_MS, &ms,
+                     &setting_cap_said) && ms > 0) {
+        uint64_t cap = (uint64_t)(ms * s->ss.rate / 1000) * fs;
 
-        if (c >= fs && a->tlength > c)
-            a->tlength = c;
+        if (cap >= fs && a->tlength > cap)
+            a->tlength = (uint32_t)cap;
     }
     if (a->minreq == (uint32_t)-1)
         a->minreq = (uint32_t)pa_usec_to_bytes(20 * 1000, &s->ss);

@@ -16,6 +16,7 @@ static int wait_step(const struct timespec *step, struct timespec *left);
 
 #include <errno.h>
 #include <inttypes.h>
+#include <math.h>
 #include <sched.h>
 #include <stddef.h>
 #include <sys/time.h>
@@ -4381,6 +4382,85 @@ poll_fails_cases(pa_threaded_mainloop *mainloop, pa_context *context)
     pa_threaded_mainloop_stop(mainloop);
 }
 
+/* What the library makes of a setting, in lines it writes: none for a value
+ * it takes as it stands, and one, the first time only, for any other. */
+static void
+setting_cases(pa_context *context)
+{
+    static const struct {
+        const char *value;
+        double gain_db;
+        int lines;
+    } trims[] = {
+        {"", 0, 0},         {"0", 0, 0},        {"-6", -6, 0},       {"+3", 3, 0},
+        {"-6.5", -6.5, 0},  {" -6 ", -6, 0},    {".5", 0.5, 0},      {"12", 12, 0},
+        {"-12.0", -12, 0},  {"nan", 0, 1},      {"-nan", 0, 1},      {"NAN(1)", 0, 1},
+        {"inf", 0, 1},      {"1e999", 1, 1},    {"99", 12, 1},       {"-99", -12, 1},
+        {"6dB", 6, 1},      {"-6 dB", -6, 1},   {"6,5", 6, 1},       {"0x10", 0, 1},
+        {"abc", 0, 1},      {"--6", 0, 1},      {"-", 0, 1},         {".", 0, 1},
+        {"\xe2\x88\x92" "6", 0, 1},
+    };
+    /* At 44.1 kHz in float a millisecond is 352.8 bytes. Soloist asks for
+     * two seconds here; a cap makes that less and never more. */
+    static const struct {
+        const char *value;
+        uint32_t tlength;
+        int lines;
+    } caps[] = {
+        {"", 705600, 0},            {"0", 705600, 0},          {"500", 176400, 0},
+        {"2000", 705600, 0},        {"5000", 705600, 0},       {"20", 7056, 0},
+        {"97392000", 705600, 0},    {"99999999999999999999999999", 705600, 1},
+        {"1", 7056, 1},             {"12ms", 7056, 1},         {"500ms", 176400, 1},
+        {"-5", 705600, 1},          {"nan", 705600, 1},        {"half", 705600, 1},
+    };
+    const pa_sample_spec spec = {PA_SAMPLE_FLOAT32LE, 44100, 2};
+    char what[96];
+    size_t k;
+    pa_stream *stream;
+    pa_buffer_attr asked;
+    const char *said;
+    float sample[2];
+    double db;
+    int lines, mark;
+
+    for (k = 0; k < sizeof(trims) / sizeof(trims[0]); k++)
+    {
+        setenv("APULSE_OUTPUT_TRIM_DB", trims[k].value, 1);
+        mark = 0;
+        said_begin();
+        shim_setting("APULSE_OUTPUT_TRIM_DB", -12, 12, &db, &mark);
+        shim_setting("APULSE_OUTPUT_TRIM_DB", -12, 12, &db, &mark);
+        said = said_end();
+        lines = lines_with(said, "APULSE_OUTPUT_TRIM_DB");
+        sample[0] = sample[1] = 0.125f;
+        shim_apply_trim((char *)sample, sizeof(sample), &spec);
+        snprintf(what, sizeof(what), "the trim '%s': the gain, in millionths", trims[k].value);
+        check(what, llround(sample[1] * 8e6), llround(pow(10, trims[k].gain_db / 20) * 1e6));
+        snprintf(what, sizeof(what), "the trim '%s': the lines", trims[k].value);
+        check(what, lines, trims[k].lines);
+    }
+    unsetenv("APULSE_OUTPUT_TRIM_DB");
+
+    for (k = 0; k < sizeof(caps) / sizeof(caps[0]); k++)
+    {
+        setenv("APULSE_MAX_TLENGTH_MS", caps[k].value, 1);
+        memset(&asked, 0xff, sizeof(asked));
+        said_begin();
+        setting_cap_said = 0;
+        stream = pa_stream_new(context, "settings", &spec, NULL);
+        adjust_attr(stream, &asked);
+        adjust_attr(stream, &asked);
+        said = said_end();
+        lines = lines_with(said, "APULSE_MAX_TLENGTH_MS");
+        snprintf(what, sizeof(what), "the cap '%s': the length", caps[k].value);
+        check(what, stream->attr.tlength, caps[k].tlength);
+        snprintf(what, sizeof(what), "the cap '%s': the lines", caps[k].value);
+        check(what, lines, caps[k].lines);
+        pa_stream_unref(stream);
+    }
+    unsetenv("APULSE_MAX_TLENGTH_MS");
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -4388,7 +4468,8 @@ int main(int argc, char **argv)
 
     /* The library writes its lines only with this set, and reads it once,
      * at its first line. */
-    if (argc == 2 && (strcmp(argv[1], "ran-empty") == 0 || strcmp(argv[1], "turned-off") == 0))
+    if (argc == 2 && (strcmp(argv[1], "ran-empty") == 0 || strcmp(argv[1], "turned-off") == 0 ||
+                      strcmp(argv[1], "settings") == 0))
         setenv("APULSE_DIAG", "1", 1);
     mainloop = pa_threaded_mainloop_new();
     context = pa_context_new(pa_threaded_mainloop_get_api(mainloop), "timing-test");
@@ -4446,6 +4527,8 @@ int main(int argc, char **argv)
         clock_set_cases(mainloop, context);
     else if (argc == 2 && strcmp(argv[1], "poll-fails") == 0)
         poll_fails_cases(mainloop, context);
+    else if (argc == 2 && strcmp(argv[1], "settings") == 0)
+        setting_cases(context);
     else
         return 2;
     pa_context_unref(context);

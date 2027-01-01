@@ -395,6 +395,8 @@ Soloist's request stands when the variable is unset. A cap is worth
 setting on a chain whose own latency already adds to the total, and on a
 box where a two-second pause before the slider takes effect is a
 complaint. Below about 200 ms the buffer no longer absorbs a busy CPU.
+The least is 20; `0` is no cap, and a cap longer than the request changes
+nothing.
 
 The ALSA period is chosen near Soloist's `minreq`, and while the card is
 running the library writes at most two periods per wakeup whatever the
@@ -499,13 +501,18 @@ soloist-shim: cork 0 pcm=1
 |---|---|---|---|
 | `APULSE_PLAYBACK_DEVICE` | the ALSA device string | `plug:volumio`; set it on any other host | `plughw:CARD=sndallodigione,DEV=0` |
 | `APULSE_YIELD_PATH` | hand-over file: the card is closed while the file exists, and a card found held by another program is treated as handed over | no hand-over; the card stays open until Soloist disconnects | `/run/soloist/release-card` |
-| `APULSE_MAX_TLENGTH_MS` | cap on the buffer length Soloist asks for | Soloist's request stands | `500` |
+| `APULSE_MAX_TLENGTH_MS` | cap on the buffer length Soloist asks for, in milliseconds, 20 at the least | Soloist's request stands | `500` |
 | `APULSE_EXTERNAL_VOLUME` | `1`: pass samples at full scale, your mixer owns the fader | the library scales the samples to the Spotify volume | `1` |
 | `APULSE_OUTPUT_TRIM_DB` | fixed gain in dB, -12 to +12, applied before the write | 0 dB | `-6` |
 | `APULSE_DIAG` | diagnostic lines on stderr | quiet | `1` |
 
-The names are historical and stay as they are; every variable is read
-once, at load or at the first stream.
+The names are historical and stay as they are. Set them before Soloist
+starts.
+
+A number is digits, with a sign and a decimal point where it needs them. One
+with something after it (`-6dB`) or beyond its limits is used as far as it
+goes, a value that is no number is not used, and with `APULSE_DIAG=1` the
+library says so once: `APULSE_OUTPUT_TRIM_DB=-6dB is taken as -6`.
 
 ## What the library guarantees on every device
 
@@ -777,7 +784,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Forty-six tests. Twenty-nine use controlled ALSA responses without opening
+Forty-seven tests. Thirty use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -811,6 +818,8 @@ an audio device:
 - the system's clock set back and ahead while the library and the program
   wait;
 - a poll that fails, which the loop rests after;
+- the values of the settings that are numbers, sensible and not, and what
+  is said of them;
 - the dry spell (one underflow per spell, on a stopped device, on a
   running device that reports nothing left, on a running device past the
   bound, re-arm on write and flush, nothing while corked or without a
@@ -910,7 +919,7 @@ an audio device:
   client made in the same call;
 - an operation that two threads let go of at once: each time is counted.
 
-Three of the twenty-two are a second build of the same program without
+Three of the thirty are a second build of the same program without
 the two calls of alsa-lib 1.1.2, which is how the library finds an older
 alsa-lib: the lookup updates the configuration and goes by the global
 one, and the tests of a card that is waited for and of a device that

@@ -326,22 +326,59 @@ shim_external_volume(void)
     return (e && e[0] && e[0] != '0');
 }
 
+/*
+ * A number out of one of the library's settings: digits, with a sign and a
+ * point where there is one, in every language the program may run in. Gives
+ * 0 when the setting is not there, or is none: it begins with no number, or
+ * is below zero where there is nothing below zero. What follows the number
+ * is left out, and one beyond the limits is taken as the limit; zero stays
+ * zero. A value that is not used as it stands is said, once: the mark is
+ * the caller's.
+ */
+int
+shim_setting(const char *name, double least, double most, double *value, int *said)
+{
+    const char *text = getenv(name), *at;
+    double number = 0, place = 1;
+    int minus, digits = 0;
+
+    if (!text || !text[0])
+        return 0;
+    at = text + strspn(text, " \t");
+    minus = *at == '-';
+    if (*at == '-' || *at == '+')
+        at++;
+    for (; *at >= '0' && *at <= '9'; at++, digits++)
+        number = number * 10 + (*at - '0');
+    if (*at == '.')
+        for (at++; *at >= '0' && *at <= '9'; at++, digits++)
+            number += (*at - '0') * (place /= 10);
+    at += strspn(at, " \t\r\n");
+    if (minus)
+        number = -number;
+    if (number < 0 && least >= 0)
+        digits = 0;
+    *value = number == 0 ? 0 : number < least ? least : number > most ? most : number;
+    if (digits && !*at && *value == number)
+        return 1;
+    if (!__atomic_exchange_n(said, 1, __ATOMIC_RELAXED)) {
+        if (digits)
+            shim_log("%s=%s is taken as %g\n", name, text, *value);
+        else
+            shim_log("%s=%s is not used\n", name, text);
+    }
+    return digits > 0;
+}
+
+static int setting_trim_said;
+
 float
 shim_trim_gain(void)
 {
-    const char *e = getenv("APULSE_OUTPUT_TRIM_DB");
-    char *end = NULL;
     double db;
 
-    if (!e || !e[0])
+    if (!shim_setting("APULSE_OUTPUT_TRIM_DB", -12, 12, &db, &setting_trim_said))
         return 1.f;
-    db = strtod(e, &end);
-    if (end == e)
-        return 1.f;
-    if (db > 12)
-        db = 12;
-    if (db < -12)
-        db = -12;
     return (float)pow(10.0, db / 20.0);
 }
 
