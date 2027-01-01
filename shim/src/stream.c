@@ -622,8 +622,11 @@ shim_stream_poll_error(pa_stream *s)
  * consumes, up by a frame or two when a hardware pointer estimate steps
  * back; the new figure is waited out and the look repeated. One whose
  * delay is exactly where it was is a software plugin with a stuck figure,
- * and it is dry. A cap of twice the configured buffer ends any spell. Re-armed by the next write that
- * queues data, and by flush. Never without a PCM.
+ * and it is dry. Twice the configured buffer is the cap: no wait goes past
+ * it, and what the PCM says there is believed only if it has gone down as
+ * the time went by, as it does where the chain behind the PCM really holds
+ * that much. Re-armed by the next write that queues data, and by flush.
+ * Never without a PCM.
  */
 static unsigned
 stream_delay_ms(pa_stream *s, snd_pcm_sframes_t delay)
@@ -643,6 +646,25 @@ static long
 stream_dry_elapsed_ms(pa_stream *s)
 {
     return (long)(now_ms() - s->dry_since);
+}
+
+/* How long the PCM is given before it is looked at. */
+static unsigned
+stream_dry_wait(pa_stream *s, snd_pcm_sframes_t delay)
+{
+    unsigned wait = stream_delay_ms(s, delay) + SHIM_UNDERFLOW_MARGIN_MS;
+    long left = (long)stream_dry_cap_ms(s) - stream_dry_elapsed_ms(s);
+
+    return left > 0 && wait > (unsigned long)left ? (unsigned)left : wait;
+}
+
+/* Whether the delay has gone down since the ring ran dry, by half the time
+ * that has passed or more. */
+static int
+stream_delay_goes_down(pa_stream *s, snd_pcm_sframes_t delay)
+{
+    return s->dry_first_delay > delay &&
+           2 * (int64_t)stream_delay_ms(s, s->dry_first_delay - delay) >= stream_dry_elapsed_ms(s);
 }
 
 /* The client is told that its stream has run dry, once in a dry spell. */
@@ -679,7 +701,8 @@ underflow_check(pa_mainloop_api *a, pa_time_event *e, const struct timeval *tv,
         dry = 1;
     else if (device_delay(s->pcm, &delay) != 0 || delay <= 0)
         dry = 1;
-    else if (stream_dry_elapsed_ms(s) >= (long)stream_dry_cap_ms(s))
+    else if (stream_dry_elapsed_ms(s) >= (long)stream_dry_cap_ms(s) &&
+             !stream_delay_goes_down(s, delay))
         dry = 1;
     else if (s->dry_last_delay < 0 || delay != s->dry_last_delay)
         dry = 0;
@@ -687,7 +710,7 @@ underflow_check(pa_mainloop_api *a, pa_time_event *e, const struct timeval *tv,
         dry = 1;
     if (!dry) {
         s->dry_last_delay = delay;
-        s->dry_wait_ms = stream_delay_ms(s, delay) + SHIM_UNDERFLOW_MARGIN_MS;
+        s->dry_wait_ms = stream_dry_wait(s, delay);
         s->underflow_ev = shim_after_ms(s->c->api, s->dry_wait_ms, underflow_check, s);
         if (s->underflow_ev)
             return;
@@ -705,12 +728,13 @@ stream_arm_underflow(pa_stream *s)
     s->dry_since = now_ms();
     if (device_delay(s->pcm, &delay) == 0) {
         s->dry_last_delay = delay > 0 ? delay : 0;
-        s->dry_wait_ms = stream_delay_ms(s, delay) + SHIM_UNDERFLOW_MARGIN_MS;
+        s->dry_wait_ms = stream_dry_wait(s, delay);
     } else {
         delay = -1;
         s->dry_last_delay = -1;
         s->dry_wait_ms = (unsigned)(s->configured_sink_usec / 1000) + SHIM_UNDERFLOW_MARGIN_MS;
     }
+    s->dry_first_delay = s->dry_last_delay;
     shim_log("ring dry, pcm %s delay=%ld wait=%ums\n",
              snd_pcm_state_name(snd_pcm_state(s->pcm)), (long)delay,
              s->dry_wait_ms);

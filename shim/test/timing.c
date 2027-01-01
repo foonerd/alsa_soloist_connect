@@ -1167,6 +1167,49 @@ dryspell_cases(pa_context *context)
         ring_drop(stream->rb, sizeof(samples));
     }
 
+    /* A device that says it holds more than twice the buffer. The first look
+     * comes at the cap, 40 ms here, whatever the figure. */
+    {
+        unsigned told = underflows;
+
+        stream->underflow_sent = 0;
+        stream->configured_sink_usec = 10000;
+        pcm_state = SND_PCM_STATE_RUNNING;
+        pcm_delay = 10 * 48000;
+        stream_arm_underflow(stream);
+        check("ten seconds are said: the first look is no later than the cap",
+              stream->dry_wait_ms > 30 && stream->dry_wait_ms <= 40, 1);
+        stream->dry_since -= 40;
+        pcm_state = SND_PCM_STATE_PREPARED;
+        fire_underflow_check(stream);
+        check("ten seconds are said, and it has stopped: dry", underflows, told + 1);
+
+        /* It runs, and the figure moves without going down. */
+        stream->underflow_sent = 0;
+        pcm_state = SND_PCM_STATE_RUNNING;
+        stream_arm_underflow(stream);
+        stream->dry_since -= 40;
+        pcm_delay -= 48;
+        fire_underflow_check(stream);
+        check("ten seconds are said, and no fewer later: dry", underflows, told + 2);
+
+        /* It does hold 200 ms: the figure goes down as the time goes by. */
+        stream->underflow_sent = 0;
+        pcm_delay = 9600;
+        stream_arm_underflow(stream);
+        stream->dry_since -= 40;
+        pcm_delay = 7680;
+        fire_underflow_check(stream);
+        check("200 ms are held: not dry at the cap", underflows, told + 2);
+        check("200 ms are held: the rest is waited out", stream->dry_wait_ms, 160 + SHIM_UNDERFLOW_MARGIN_MS);
+        stream->dry_since -= 180;
+        pcm_delay = 0;
+        fire_underflow_check(stream);
+        check("200 ms are held: dry when they are played", underflows, told + 3);
+        stream->underflow_sent = 0;
+        stream->configured_sink_usec = 80000;
+    }
+
     /* Yield: unset means no yield, the PCM stays. */
     unsetenv("APULSE_YIELD_PATH");
     stream_clock_start(stream);

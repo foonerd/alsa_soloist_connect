@@ -213,6 +213,7 @@ struct pa_stream {
     int underflow_sent;
     int64_t dry_since; /* by now_ms */
     unsigned dry_wait_ms;
+    snd_pcm_sframes_t dry_first_delay;
     snd_pcm_sframes_t dry_last_delay;
 };
 

@@ -586,8 +586,10 @@ rely on is the same for both.
   it consumes or up by a frame as a pointer estimate steps back, is
   playing, so the new figure is waited out and the look repeated; one
   whose delay is exactly where it was is a software plugin with a stuck
-  figure, and it is dry. A device that will not say gets the whole buffer; no spell
-  lasts longer than twice the buffer. The next write that queues data
+  figure, and it is dry. A device that will not say gets the whole buffer.
+  After twice the buffer the spell is over whatever the device says,
+  unless its figure has gone down as the time went by: then it really
+  holds that much, and it is waited for. The next write that queues data
   ends the spell, as do a flush and a hand-over of the card: a ring that
   is still dry when the card is back is a new spell, and Soloist is told
   again. A poll error on the descriptor goes through the same recovery
@@ -831,8 +833,9 @@ an audio device:
   is said of them;
 - the dry spell (one underflow per spell, on a stopped device, on a
   running device that reports nothing left, on a running device past the
-  bound, re-arm on write and flush, nothing while corked or without a
-  PCM, the poll-error recovery);
+  bound, on one that says it holds more than it does and on one that
+  really does, re-arm on write and flush, nothing while corked or without
+  a PCM, the poll-error recovery);
 - the idle loop (no wake-up for a device that has nothing to play);
 - a device that dies (closed, and opened again by the stream's timer
   with what the library held kept; given up as at every hand-over when
