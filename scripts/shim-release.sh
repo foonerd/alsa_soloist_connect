@@ -60,12 +60,17 @@ archive() {
   [ -z "$(git status --porcelain -- shim)" ] || die "shim/ has uncommitted changes; an archive is of a commit"
   mkdir -p dist
   tarball=dist/soloist-shim-$v-$arch.tar.gz
-  tar --sort=name --owner=0 --group=0 --numeric-owner \
-      --mode=a+rX,u+w,go-w --mtime="@$(git log -1 --format=%ct)" -cf - \
-      -C "$out" "${PAYLOAD[@]}" -C "$ROOT" LICENSE | gzip -n -9 > "$tarball"
+  # The modes are given here and not taken from the files: a checkout may have
+  # others, and on some file systems it has all of them.
+  staged=$(mktemp -d)
+  trap 'rm -rf "$staged"' EXIT
+  install -m 0755 "$out/libpulse.so.0" "$staged"
+  install -m 0644 "$out/SOURCE_REVISION" LICENSE "$staged"
+  tar --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" -cf - \
+      -C "$staged" "${PAYLOAD[@]}" LICENSE | gzip -n -9 > "$tarball"
   echo "shim-release: $tarball: $(stat -c %s "$tarball") bytes, sha256 $(sha256sum "$tarball" | cut -d' ' -f1), from $rev"
   bare=dist/libpulse-$arch.so.0
-  cp "$out/libpulse.so.0" "$bare"
+  install -m 0755 "$out/libpulse.so.0" "$bare"
   echo "shim-release: $bare: $(stat -c %s "$bare") bytes, sha256 $(sha256sum "$bare" | cut -d' ' -f1), from $rev"
 }
 
