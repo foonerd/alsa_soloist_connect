@@ -423,6 +423,7 @@ mainloop_iterate(pa_mainloop *m, int block)
     for (i = 0; i < nio; i++) {
         pa_io_event *e = isnap[i];
         unsigned short revents = 0;
+        int asks;
 
         if (!io_registered(m, e) || !e->pollfd)
             continue;
@@ -443,6 +444,17 @@ mainloop_iterate(pa_mainloop *m, int block)
         } else {
             revents = e->pollfd->revents;
         }
+        /*
+         * What the poll found, it found for what the event asked for when
+         * the turn began. The loop has made calls since, the client's and
+         * its timers, and one of them may have turned the event off: a
+         * stream that is paused and flushed gives its device nothing more,
+         * though that poll found the device ready. Readiness is told for
+         * what the event asks for now. An error is told whatever the event
+         * asks for, as the poll reports it whatever is polled for.
+         */
+        asks = e->pcm ? (e->events ? POLLIN | POLLOUT : 0) : from_pa(e->events);
+        revents &= (unsigned short)(asks | ~(POLLIN | POLLOUT));
         /*
          * An error on a PCM descriptor is an underrun on hardware, a
          * hangup or a dead fd. The stream recovers it, with the position

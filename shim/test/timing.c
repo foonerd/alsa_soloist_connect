@@ -2986,11 +2986,33 @@ static unsigned watch_polls;
 static unsigned watch_early;
 static unsigned watch_fired;
 
+/*
+ * A poll of the loop that the test holds on its way back. A client calls
+ * while the loop is in its poll, and the loop makes what was called for
+ * after the poll and before it tells the events what the poll found. The
+ * poll that finds the descriptor ready is held until the test lets it go,
+ * and the loop's next poll says that the turn after it is over.
+ */
+#define HOLD_OFF 0
+#define HOLD_SET 1
+#define HOLD_HELD 2
+#define HOLD_LET_GO 3
+#define HOLD_TURNED 4
+static int hold_state;
+static int hold_fd = -1;
+/* A descriptor that reports an error once, in the next poll that carries
+ * it and whatever it is polled for, as the descriptor of a device does that
+ * has played out and stopped. The loop's next poll after that one says that
+ * the turn of the error is over. */
+static int error_fd = -1;
+
 int __real_poll(struct pollfd *fds, nfds_t nfds, int timeout);
 
 int __wrap_poll(struct pollfd *fds, nfds_t nfds, int timeout)
 {
     struct timeval now;
+    nfds_t k;
+    int found, error;
 
     pthread_mutex_lock(&watch_lock);
     if (watch_on && !watch_fired)
@@ -3000,8 +3022,34 @@ int __wrap_poll(struct pollfd *fds, nfds_t nfds, int timeout)
         if (timeout == 0 && timercmp(&now, &watch_when, <))
             watch_early++;
     }
+    if (hold_state == HOLD_LET_GO)
+        hold_state = HOLD_TURNED;
     pthread_mutex_unlock(&watch_lock);
-    return __real_poll(fds, nfds, timeout);
+    found = __real_poll(fds, nfds, timeout);
+    error = errno;
+    pthread_mutex_lock(&watch_lock);
+    for (k = 0; found >= 0 && k < nfds; k++)
+    {
+        if (error_fd >= 0 && fds[k].fd == error_fd)
+        {
+            if (!fds[k].revents)
+                found++;
+            fds[k].revents |= POLLERR;
+            error_fd = -1;
+            hold_state = HOLD_LET_GO;
+        }
+        if (hold_state == HOLD_SET && fds[k].fd == hold_fd && (fds[k].revents & POLLIN))
+            hold_state = HOLD_HELD;
+    }
+    while (hold_state == HOLD_HELD)
+    {
+        pthread_mutex_unlock(&watch_lock);
+        sched_yield();
+        pthread_mutex_lock(&watch_lock);
+    }
+    pthread_mutex_unlock(&watch_lock);
+    errno = error;
+    return found;
 }
 
 /*
@@ -3304,6 +3352,218 @@ ran_empty_cases(pa_context *context)
     ran_empty_end(context, stream);
 }
 
+/* The next poll of the loop that finds the descriptor ready is held. */
+static void
+hold_next_ready(int fd)
+{
+    pthread_mutex_lock(&watch_lock);
+    hold_fd = fd;
+    hold_state = HOLD_SET;
+    pthread_mutex_unlock(&watch_lock);
+}
+
+static void
+hold_let_go(void)
+{
+    pthread_mutex_lock(&watch_lock);
+    if (hold_state == HOLD_HELD)
+        hold_state = HOLD_LET_GO;
+    pthread_mutex_unlock(&watch_lock);
+}
+
+static void
+hold_off(void)
+{
+    pthread_mutex_lock(&watch_lock);
+    hold_state = HOLD_OFF;
+    hold_fd = -1;
+    error_fd = -1;
+    pthread_mutex_unlock(&watch_lock);
+}
+
+/* The descriptor reports an error in the next poll that carries it. */
+static void
+error_in_next_poll(int fd)
+{
+    pthread_mutex_lock(&watch_lock);
+    hold_state = HOLD_OFF;
+    error_fd = fd;
+    pthread_mutex_unlock(&watch_lock);
+}
+
+/* Whether the loop comes there, waited for two seconds at most. */
+static int
+hold_reaches(int state)
+{
+    const struct timespec step = {0, 1000 * 1000};
+    unsigned waited;
+    int there = 0;
+
+    for (waited = 0; !there && waited < 2000; waited++)
+    {
+        pthread_mutex_lock(&watch_lock);
+        there = hold_state == state;
+        pthread_mutex_unlock(&watch_lock);
+        if (!there)
+            nanosleep(&step, NULL);
+    }
+    return there;
+}
+
+static unsigned plain_told;
+
+/* The callback of a plain descriptor. Nothing reads its pipe, so it stays
+ * ready: told once, the event asks for nothing more. */
+static void
+plain_ready(pa_mainloop_api *api, pa_io_event *event, int fd,
+            pa_io_event_flags_t events, void *userdata)
+{
+    (void)fd;
+    (void)events;
+    (void)userdata;
+    plain_told++;
+    api->io_enable(event, PA_IO_EVENT_NULL);
+}
+
+/*
+ * What the loop tells an event goes by what the event asks for when it is
+ * told, not by what it asked for when the poll was made. A client calls
+ * while the loop is in its poll, and the loop makes those calls after the
+ * poll and before it tells the events what the poll found: a call that
+ * turns an event off comes between the two. Soloist pauses and flushes a
+ * stream that way. The device that poll had found ready was then given one
+ * more turn of silence, which it was not owed, and when it was found empty
+ * it read as a device the library had been feeding.
+ */
+static void
+turned_off_cases(pa_threaded_mainloop *mainloop, pa_context *context)
+{
+    static const int16_t samples[64];
+    const struct timespec step = {0, 1000 * 1000};
+    pa_mainloop_api *api = context->api;
+    pa_stream *stream = new_stream(context, PA_SAMPLE_S16LE, 44100, 2);
+    pa_io_event *event;
+    const char *said;
+    int tick[2], tock[2];
+    unsigned frames, told, now, waited;
+
+    /* One tick that nothing takes: the device's descriptor stays ready. */
+    check("turned off: pipe", pipe(tick), 0);
+    check("turned off: tick", write(tick[1], "t", 1), 1);
+    stream->alsa_fmt = client_format(stream->ss.format);
+    stream->alsa_fs = shim_alsa_frame_size(stream->alsa_fmt, stream->ss.channels);
+    stream->io_buf_bytes = sizeof(samples);
+    stream->io_buf = calloc(1, sizeof(samples));
+    stream->period = 8;
+    pcm_avail = 8;
+    writei_frame_size = stream->alsa_fs;
+    device_descriptor(context, stream, tick[0]);
+
+    /* The stream plays and the poll finds its device ready. Before the loop
+     * has told the stream, the client pauses and flushes it. */
+    hold_next_ready(tick[0]);
+    check("turned off: the loop starts", pa_threaded_mainloop_start(mainloop), 0);
+    check("turned off: the poll found the device ready", hold_reaches(HOLD_HELD), 1);
+    pa_threaded_mainloop_lock(mainloop);
+    frames = writei_frames;
+    pa_operation_unref(pa_stream_cork(stream, 1, NULL, NULL));
+    pa_operation_unref(pa_stream_flush(stream, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    hold_let_go();
+    check("turned off: the loop made its turn", hold_reaches(HOLD_TURNED), 1);
+
+    pa_threaded_mainloop_lock(mainloop);
+    check("paused and flushed in the poll: the stream is paused", stream->paused, 1);
+    check("paused and flushed in the poll: the device is no longer polled", stream->ioe->events, PA_IO_EVENT_NULL);
+    check("paused and flushed in the poll: the device is given nothing more", writei_frames - frames, 0);
+
+    /* The device plays out what it holds and stops. Its descriptor reports
+     * that whatever it is polled for, and the loop tells the stream. */
+    device_ran_empty();
+    said_begin();
+    error_in_next_poll(tick[0]);
+    pa_threaded_mainloop_unlock(mainloop);
+    check("turned off: the loop made the turn of the error", hold_reaches(HOLD_TURNED), 1);
+    pa_threaded_mainloop_lock(mainloop);
+    said = said_end();
+    check("the device stopped: the stream is told, though its device is not polled", lines_with(said, "poll error, pcm XRUN"), 1);
+    check("the device stopped: it was the pause",
+          lines_with(said, "pcm ran empty: the stream was paused and flushed, the device was given nothing more"), 1);
+    check("the device stopped: not an underrun", lines_with(said, "pcm underrun"), 0);
+    check("the device stopped: it is prepared", pcm_state, SND_PCM_STATE_PREPARED);
+    check("the device stopped: it is still given nothing", writei_frames - frames, 0);
+
+    /* The stream is filled and told to play, and the device runs. The poll
+     * finds it ready again, and this time the client flushes the stream
+     * that plays. Nothing is held for the device, and it is not asked: no
+     * wait for an underflow is set, as none is by a flush at any other
+     * moment. */
+    device_runs();
+    pcm_avail = 8;
+    underflows = 0;
+    pa_stream_set_underflow_callback(stream, underflow, NULL);
+    check("turned off: the fill", pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE), 0);
+    hold_next_ready(tick[0]);
+    pa_operation_unref(pa_stream_cork(stream, 0, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    check("turned off: the poll found the playing stream's device ready", hold_reaches(HOLD_HELD), 1);
+    pa_threaded_mainloop_lock(mainloop);
+    pa_operation_unref(pa_stream_flush(stream, NULL, NULL));
+    pa_threaded_mainloop_unlock(mainloop);
+    hold_let_go();
+    check("turned off: the loop made the turn of the flush", hold_reaches(HOLD_TURNED), 1);
+    pa_threaded_mainloop_lock(mainloop);
+    check("flushed while playing, in the poll: the stream plays", stream->paused, 0);
+    check("flushed while playing, in the poll: nothing is held for the device", ring_readable(stream->rb), 0);
+    check("flushed while playing, in the poll: the device is no longer polled", stream->ioe->events, PA_IO_EVENT_NULL);
+    check("flushed while playing, in the poll: no wait for an underflow is set",
+          (stream->underflow_ev != NULL) + underflows, 0);
+    stream_detach_io(stream);
+    pa_threaded_mainloop_unlock(mainloop);
+
+    /* The same for the event of a plain descriptor, as a client may set one
+     * on the library's loop: turned off in the poll that found it ready, it
+     * is told nothing, and asked for again it is told. */
+    check("turned off: second pipe", pipe(tock), 0);
+    check("turned off: second tick", write(tock[1], "t", 1), 1);
+    pa_threaded_mainloop_lock(mainloop);
+    hold_next_ready(tock[0]);
+    event = api->io_new(api, tock[0], PA_IO_EVENT_INPUT, plain_ready, NULL);
+    pa_threaded_mainloop_unlock(mainloop);
+    check("a descriptor: the poll found it ready", hold_reaches(HOLD_HELD), 1);
+    pa_threaded_mainloop_lock(mainloop);
+    api->io_enable(event, PA_IO_EVENT_NULL);
+    pa_threaded_mainloop_unlock(mainloop);
+    hold_let_go();
+    check("a descriptor: the loop made its turn", hold_reaches(HOLD_TURNED), 1);
+    pa_threaded_mainloop_lock(mainloop);
+    check("a descriptor turned off in the poll: it is told nothing", plain_told, 0);
+    told = plain_told;
+    api->io_enable(event, PA_IO_EVENT_INPUT);
+    pa_threaded_mainloop_unlock(mainloop);
+    for (waited = 0, now = told; now == told && waited < 2000; waited++)
+    {
+        nanosleep(&step, NULL);
+        pa_threaded_mainloop_lock(mainloop);
+        now = plain_told;
+        pa_threaded_mainloop_unlock(mainloop);
+    }
+    pa_threaded_mainloop_lock(mainloop);
+    check("a descriptor asked for again: it is told", plain_told - told, 1);
+    api->io_free(event);
+    pa_threaded_mainloop_unlock(mainloop);
+
+    hold_off();
+    pa_threaded_mainloop_stop(mainloop);
+    writei_frame_size = 0;
+    avail_after_prepare = -1;
+    close(tick[0]);
+    close(tick[1]);
+    close(tock[0]);
+    close(tock[1]);
+    free_stream(stream);
+}
+
 int main(int argc, char **argv)
 {
     pa_threaded_mainloop *mainloop;
@@ -3311,7 +3571,7 @@ int main(int argc, char **argv)
 
     /* The library writes its lines only with this set, and reads it once,
      * at its first line. */
-    if (argc == 2 && strcmp(argv[1], "ran-empty") == 0)
+    if (argc == 2 && (strcmp(argv[1], "ran-empty") == 0 || strcmp(argv[1], "turned-off") == 0))
         setenv("APULSE_DIAG", "1", 1);
     mainloop = pa_threaded_mainloop_new();
     context = pa_context_new(pa_threaded_mainloop_get_api(mainloop), "timing-test");
@@ -3345,6 +3605,8 @@ int main(int argc, char **argv)
         held_positions_cases(context);
     else if (argc == 2 && strcmp(argv[1], "ran-empty") == 0)
         ran_empty_cases(context);
+    else if (argc == 2 && strcmp(argv[1], "turned-off") == 0)
+        turned_off_cases(mainloop, context);
     else
         return 2;
     pa_context_unref(context);

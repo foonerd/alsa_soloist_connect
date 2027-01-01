@@ -597,6 +597,11 @@ rely on is the same for both.
   Soloist may disconnect and release either straight after the call. An
   operation the loop never ran is cancelled when the loop is freed, and
   lets go then. A stream that is no longer connected opens no card.
+  What such a call turns off is off in the turn it runs in: the loop
+  tells an event of readiness only for what the event still asks for,
+  so a stream that is paused and flushed gives its device nothing more,
+  also when the poll of that turn had found the device ready. An error
+  is told whatever the event asks for.
 - `--api-key` on Soloist's command line is overwritten two seconds after
   load, and on the first `pa_*` call, so `ps` and log uploads do not show
   the secret.
@@ -734,7 +739,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Sixteen tests. Fourteen use controlled ALSA responses without opening
+Seventeen tests. Fifteen use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -833,9 +838,18 @@ an audio device:
   the client, also when it writes again before the device is found, and
   after a flush of a stream that plays; an underrun with audio held, and
   one of a paused stream that was fed silence; the reason gone once the
-  device has taken frames; nothing said of a device in another error).
+  device has taken frames; nothing said of a device in another error);
+- what the loop tells an event that was turned off after the poll, with
+  the loop running as it runs under Soloist (a stream that is paused and
+  flushed by calls made while the loop was in the poll that found its
+  device ready gives the device nothing more, and when the device then
+  stops the stream is told, with the pause as the reason; a stream
+  that plays and is flushed in the same way has no wait for an
+  underflow set; the event of a plain descriptor that is turned off in
+  the same way is told nothing, and is told once it is asked for
+  again).
 
-The fifteenth runs against ALSA itself, on a test device with no sound
+The sixteenth runs against ALSA itself, on a test device with no sound
 card behind it (`test/pcm_fixed.c`): the open at the device's own rate
 and at another; what is written about a device that is not opened, and
 how often; the waits between the tries; a device that opens and dies at
@@ -870,7 +884,7 @@ order, each with what it asked for: it plays, polled for room and again
 after it was polled for nothing, and when its second descriptor hangs up
 it is found dead and opened again as the device with one is.
 
-The sixteenth is a process of its own, because it is about the first
+The seventeenth is a process of its own, because it is about the first
 lookup a process makes in ALSA's configuration. The configuration has a
 hook whose module cannot be loaded, as PulseAudio's cannot in Soloist's
 process where its ALSA plug-ins are installed. The first open of the
