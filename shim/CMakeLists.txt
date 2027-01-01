@@ -230,6 +230,17 @@ if(BUILD_TESTING)
     add_test(NAME unload COMMAND shim_unload_test $<TARGET_FILE:pulse>)
     set_tests_properties(unload PROPERTIES TIMEOUT 30)
 
+    # Every name of the contract, on the built library.
+    add_executable(shim_names_test test/names.c)
+    target_link_libraries(shim_names_test PRIVATE ${CMAKE_DL_LIBS})
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_C_FLAGS MATCHES "-fsanitize=[^ ]*address")
+        target_compile_options(shim_names_test PRIVATE -fno-pie)
+        set_property(TARGET shim_names_test APPEND_STRING PROPERTY LINK_FLAGS " -no-pie")
+    endif()
+    add_dependencies(shim_names_test pulse)
+    add_test(NAME names COMMAND shim_names_test $<TARGET_FILE:pulse> ${CMAKE_CURRENT_SOURCE_DIR}/ABI.txt)
+    set_tests_properties(names PROPERTIES TIMEOUT 30)
+
     # What others can read of the API key, on the built library.
     add_executable(shim_key_test test/key.c)
     target_include_directories(shim_key_test PRIVATE include)

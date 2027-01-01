@@ -59,7 +59,7 @@ The tag and `SOURCE_REVISION` identify the bytes. Changes are in [`shim/CHANGELO
 | `docker/Dockerfile.shim.{amd64,arm64,armhf}` | The build images: Debian 12 with `libasound2-dev` and a toolchain, nothing else. |
 | `docker/run-docker-shim.sh` | Builds one architecture in its container, into `out/<arch>/`. |
 | `build-matrix.sh` | Builds all three. |
-| `scripts/build-shim.sh` | Runs inside the container: CMake, then the gates on what the library links and what protects it. |
+| `scripts/build-shim.sh` | Runs inside the container: CMake, then the gates on what the library links, what it exports and what protects it. |
 | `scripts/check-shim.sh` | Builds and runs the regression tests. |
 | `scripts/shim-release.sh` | `version`, and `archive <arch>`: `out/<arch>/` into the release archive and the bare library, in `dist/`. |
 | `.github/workflows/` | `ci.yml` on a push to main and on a pull request, `shim-release.yml` on a `shim-v*` tag. |
@@ -87,6 +87,8 @@ The releases are built in Docker, on a host with `qemu-user-static` for the ARM 
 Each build leaves `out/<arch>/libpulse.so.0` and `out/<arch>/SOURCE_REVISION`, the git commit the library was built from. A missing file fails the build.
 
 The build fails if `libpulse.so.0` links `libpulse`, glib or pcre. Allowed runtime dependencies are the loader, the libc family and `libasound.so.2`. The build images carry `libasound2-dev` and a toolchain, and nothing else, so a new dependency fails at compile time before the gate sees it.
+
+It fails if the names the library exports are not those of [`ABI.txt`](shim/ABI.txt), which Soloist looks up, and if it needs a newer glibc than the guide says.
 
 It fails as well if the library lacks one of the protections it is compiled with: tables that are read-only once it is loaded, every name looked up at load, a stack that is not executable, the stack protector and the checked calls of libc.
 

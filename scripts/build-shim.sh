@@ -58,6 +58,23 @@ hardened "stack protector" "__stack_chk_fail" "$NAMES"
 hardened "checked libc calls (_FORTIFY_SOURCE)" "__[a-z]+_chk" "$NAMES"
 [ "$missing" -eq 0 ] || exit 1
 
-echo "[+] Symbols (pa_*):"
-nm -D "$OUTPUT_DIR/libpulse.so.0" | awk '/ T pa_/ {print $3}' | sort
+# The names Soloist looks up, and nothing beside what ABI.txt lists.
+echo "[+] Exported names, against ABI.txt:"
+nm -D --defined-only "$OUTPUT_DIR/libpulse.so.0" | awk '{print $3}' | LC_ALL=C sort > /tmp/exported
+awk '/^pa_[a-z_]+$/ {print $1} /^\+ pa_[a-z_]+$/ {print $2}' "$SOURCE_DIR/ABI.txt" | LC_ALL=C sort > /tmp/listed
+if ! diff /tmp/listed /tmp/exported; then
+  echo "[!] ERROR: the library and ABI.txt differ (<: not in the library, >: not in the list)"
+  exit 1
+fi
+echo "    $(wc -l < /tmp/exported) names, all of the list and no other"
+
+# The oldest glibc the library loads with, as the guide gives it. It moves
+# with the build image and with the calls the library makes.
+GLIBC_FLOOR=2.34
+needs="$(readelf -W -V "$OUTPUT_DIR/libpulse.so.0" | grep -oE 'GLIBC_[0-9.]+' | cut -d_ -f2 | sort -uV | tail -n 1)"
+echo "[+] Needs glibc $needs"
+if [ "$(printf '%s\n' "$needs" "$GLIBC_FLOOR" | sort -V | tail -n 1)" != "$GLIBC_FLOOR" ]; then
+  echo "[!] ERROR: the library needs glibc $needs, the guide says $GLIBC_FLOOR"
+  exit 1
+fi
 echo "[+] Build complete"

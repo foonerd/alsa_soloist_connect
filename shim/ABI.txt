@@ -8,6 +8,10 @@ the spec. libpulse-simple and libpulse-mainloop-glib are not used.
 Soloist 2.1.1 (CDN 2.1.1.16; x86_64, arm64 and arm32) looks up the same
 48 names, none added and none removed.
 
+The library exports these 48 and two more, which belong to the same header
+and which Soloist does not look up. They are marked with a + below. The
+build of the library fails if it exports any other name, or lacks one.
+
 pa_context_connect
 pa_context_disconnect
 pa_context_errno
@@ -56,3 +60,6 @@ pa_threaded_mainloop_unlock
 pa_threaded_mainloop_wait
 pa_timeval_diff
 pa_usec_to_bytes
+
++ pa_bytes_to_usec
++ pa_frame_size

@@ -784,7 +784,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Forty-seven tests. Thirty use controlled ALSA responses without opening
+Forty-eight tests. Thirty use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -1015,6 +1015,9 @@ waiting, and where one allocation failed the audio is played.
 
 One loads the built library, lets go of it at once and goes on for three
 seconds, in which the library's own thread does its work.
+
+One loads the built library as Soloist does and asks it for each of the
+names Soloist looks up.
 
 One starts itself with the API key written in each of the ways Soloist
 takes it, on the command line and in the environment, and reads in `/proc`
