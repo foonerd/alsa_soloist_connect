@@ -27,6 +27,7 @@
  */
 #include <pulse/pulseaudio.h>
 
+#include "said.h"
 #include "thread_names.h"
 
 #include <fcntl.h>
@@ -158,13 +159,18 @@ stop_held(void)
 static void
 stop_long(void)
 {
+    const char *said;
     int64_t after;
 
     hold_ms = 2600;
     run(holds_for_a_while);
     check("the other thread has the lock", given(&began), 1);
+    said_begin();
     pa_threaded_mainloop_stop(loop);
     after = now_ms();
+    said = said_end();
+    check("after two seconds the wait is in the log, once",
+          lines_with(said, "mainloop stop: the loop has not ended after 2 s, waiting for it"), 1);
     check("the stop returned after the other thread let go of the lock",
           let_go_at != 0 && after >= let_go_at, 1);
     check("the lock can be had after the stop", lock_is_free(), 1);
@@ -617,7 +623,7 @@ main(int argc, char **argv)
         return 2;
     }
     /* Before the library's first line: it looks once. */
-    if (cases[i].run == log_threads)
+    if (cases[i].run == log_threads || cases[i].run == stop_long)
         setenv("APULSE_DIAG", "1", 1);
     sem_init(&began, 0, 0);
     sem_init(&ended, 0, 0);

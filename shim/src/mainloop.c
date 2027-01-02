@@ -818,6 +818,12 @@ pa_threaded_mainloop_start(pa_threaded_mainloop *tm)
     return 0;
 }
 
+static void
+say_stop_waits(void)
+{
+    shim_log("mainloop stop: the loop has not ended after 2 s, waiting for it\n");
+}
+
 /*
  * Waits for the loop's thread to end, however long that takes. What the
  * client does after the stop, it does with the loop gone: it frees the loop,
@@ -825,18 +831,16 @@ pa_threaded_mainloop_start(pa_threaded_mainloop *tm)
  * still ran would go on with both. The library itself does not hold the loop
  * up, an open that takes long included; the client can, as with a PulseAudio
  * library, by keeping the lock or by not returning from a callback. A wait
- * of more than two seconds is said.
+ * of more than two seconds is said, once: until is when they are over, and
+ * NULL when that has been said.
  */
 static void
-join_loop(pa_threaded_mainloop *tm)
+join_loop(pa_threaded_mainloop *tm, const struct timespec *until)
 {
-    struct timespec until;
-
-    if (clock_gettime(CLOCK_REALTIME, &until) == 0) {
-        until.tv_sec += 2;
-        if (pthread_timedjoin_np(tm->thread, NULL, &until) == 0)
+    if (until) {
+        if (pthread_timedjoin_np(tm->thread, NULL, until) == 0)
             return;
-        shim_log("mainloop stop: the loop has not ended after 2 s, waiting for it\n");
+        say_stop_waits();
     }
     pthread_join(tm->thread, NULL);
 }
@@ -845,6 +849,7 @@ SHIM_EXPORT
 void
 pa_threaded_mainloop_stop(pa_threaded_mainloop *tm)
 {
+    struct timespec at, *until = NULL;
     int held;
     int i;
     int own;
@@ -852,7 +857,18 @@ pa_threaded_mainloop_stop(pa_threaded_mainloop *tm)
     if (!tm || !tm->running)
         return;
     shim_log("mainloop stop\n");
-    pthread_mutex_lock(&tm->lock);
+    if (clock_gettime(CLOCK_REALTIME, &at) == 0) {
+        at.tv_sec += 2;
+        until = &at;
+    }
+    /* Whoever keeps the loop from ending has the lock: it is waited for
+     * here already. */
+    if (!until || pthread_mutex_timedlock(&tm->lock, until) != 0) {
+        if (until)
+            say_stop_waits();
+        until = NULL;
+        pthread_mutex_lock(&tm->lock);
+    }
     own = tm->m->have_thread && pthread_equal(pthread_self(), tm->m->thread);
     tm->m->quit = 1;
     pthread_mutex_unlock(&tm->lock);
@@ -867,7 +883,7 @@ pa_threaded_mainloop_stop(pa_threaded_mainloop *tm)
     held = held_by_caller(tm);
     for (i = 0; i < held; i++)
         pa_threaded_mainloop_unlock(tm);
-    join_loop(tm);
+    join_loop(tm, until);
     tm->running = 0;
     tm->m->have_thread = 0;
     for (i = 0; i < held; i++)

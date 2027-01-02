@@ -50,6 +50,7 @@ All notable changes to the Soloist ALSA shim, `libpulse.so.0` for Spotify Solois
 - **Full volume leaves the samples as they are.** Soloist counts its volume in 16 bits, so full is 65535, and the library divided that by PulseAudio's 65536. At full volume every sample came out 0.00013 dB down. Nobody can hear that, but a 16-bit track was no longer one: a DAC that shows what it is given showed 32 bits. 65535 is full now. It concerns players without a mixer of their own, where the library applies the volume; with `APULSE_EXTERNAL_VOLUME=1` the samples were not touched.
 - **The diagnostics say which volume Soloist asked for.** The log had the name of the call and not its value. It has `volume V of 65536` at each change now, with `left to the mixer` where `APULSE_EXTERNAL_VOLUME` is set.
 - **A call that is refused for want of memory says why.** `pa_stream_new` and the calls that give an operation returned NULL, and `pa_context_errno` went on saying that all was well. It says `PA_ERR_INTERNAL` now.
+- **A stop that waits is in the log.** The line that `pa_threaded_mainloop_stop` has waited for two seconds was written only where the loop's thread was waited for. Where another thread kept the lock, or a callback did not return, the stop waited for the lock before that and said nothing.
 
 ## [0.2.16] - 2027-01-01
 
