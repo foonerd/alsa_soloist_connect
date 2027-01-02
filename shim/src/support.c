@@ -272,33 +272,31 @@ shim_api(const char *fn)
         shim_log("%s\n", fn);
 }
 
-/* A call that comes often is written eight times, all threads together. */
+/* A call that comes often is written eight times, all threads together. They
+ * are counted without a lock: a copy of the process, made while another of
+ * its threads had the lock, would wait for it for good. */
 void
 shim_api_hot(const char *fn)
 {
-    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     static const char *seen[32];
     static int count[32];
-    static int n;
     int i;
     int calls = 1;
 
     shim_scrub_cmdline_secrets();
     if (!fn || !shim_log_on())
         return;
-    pthread_mutex_lock(&lock);
-    for (i = 0; i < n && seen[i] != fn; i++) {
+    for (i = 0; i < 32; i++) {
+        const char *is = __atomic_load_n(&seen[i], __ATOMIC_RELAXED);
+
+        if (!is && __atomic_compare_exchange_n(&seen[i], &is, fn, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            is = fn;
+        if (is != fn)
+            continue;
+        calls = __atomic_load_n(&count[i], __ATOMIC_RELAXED);
+        calls = calls > 8 ? 10 : __atomic_add_fetch(&count[i], 1, __ATOMIC_RELAXED);
+        break;
     }
-    if (i < n) {
-        if (count[i] < 10)
-            count[i]++;
-        calls = count[i];
-    } else if (n < 32) {
-        seen[n] = fn;
-        count[n] = 1;
-        n++;
-    }
-    pthread_mutex_unlock(&lock);
     if (calls < 9)
         shim_log("%s\n", fn);
     else if (calls == 9)

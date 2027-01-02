@@ -19,6 +19,8 @@
  *   shim_loop_test started        what a program inherits that the client
  *                                 starts, and what a copy of the client may
  *                                 do
+ *   shim_loop_test forked-log     what such a copy asks, with the diagnostics
+ *                                 on and other threads in the middle of calls
  *   shim_loop_test thread-names   what the library's threads are called
  *   shim_loop_test error-texts    what each error is called
  *
@@ -538,6 +540,48 @@ started(void)
     pa_threaded_mainloop_free(other);
 }
 
+static int calls_go_on = 1;
+
+static void *
+asks_for_the_error(void *context)
+{
+    while (__atomic_load_n(&calls_go_on, __ATOMIC_RELAXED))
+        pa_context_errno(context);
+    return NULL;
+}
+
+/* A copy of the client has one thread, and everything the others held at
+ * that moment. It can ask what went wrong all the same, with the diagnostics
+ * on: nothing of the library's is held that it would wait for. */
+static void
+forked_log(void)
+{
+    pa_context *context = pa_context_new(pa_threaded_mainloop_get_api(loop), "forked");
+    pthread_t threads[3];
+    int i, status, ended = 1, copies = 0;
+    pid_t copy;
+
+    /* After so many the call has no line of its own any more. */
+    for (i = 0; i < 9; i++)
+        pa_strerror(PA_OK);
+    for (i = 0; i < 3; i++)
+        check("a thread that makes calls", pthread_create(&threads[i], NULL, asks_for_the_error, context), 0);
+    while (ended && copies < 500) {
+        copy = fork();
+        if (copy == 0) {
+            alarm(5);
+            _exit(pa_context_errno(context) == PA_OK && pa_strerror(PA_ERR_FORKED) != NULL ? 0 : 1);
+        }
+        ended = copy > 0 && waitpid(copy, &status, 0) == copy && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        copies += ended;
+    }
+    __atomic_store_n(&calls_go_on, 0, __ATOMIC_RELAXED);
+    for (i = 0; i < 3; i++)
+        pthread_join(threads[i], NULL);
+    check("copies that could ask", copies, 500);
+    pa_context_unref(context);
+}
+
 /* Someone who lists the threads of a program can tell the library's own. The
  * program's keep the name they have. */
 static void
@@ -604,6 +648,7 @@ main(int argc, char **argv)
         { "log-threads", log_threads },
         { "timer-once", timer_once },
         { "started", started },
+        { "forked-log", forked_log },
         { "thread-names", thread_names },
         { "error-texts", error_texts },
     };
@@ -623,7 +668,7 @@ main(int argc, char **argv)
         return 2;
     }
     /* Before the library's first line: it looks once. */
-    if (cases[i].run == log_threads || cases[i].run == stop_long)
+    if (cases[i].run == log_threads || cases[i].run == stop_long || cases[i].run == forked_log)
         setenv("APULSE_DIAG", "1", 1);
     sem_init(&began, 0, 0);
     sem_init(&ended, 0, 0);

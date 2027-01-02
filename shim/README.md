@@ -799,7 +799,7 @@ docker run --rm --network none -v "$PWD:/src:ro" soloist-shim-builder:amd64 \
   bash /src/scripts/check-shim.sh
 ```
 
-Fifty-three tests. Thirty-three use controlled ALSA responses without opening
+Fifty-four tests. Thirty-three use controlled ALSA responses without opening
 an audio device:
 
 - exact completion across formats, rates and channel counts;
@@ -1012,7 +1012,7 @@ goes on once the fault is over. A device that runs empty twelve times in a
 row because the client is late is kept, and so is one that is done with the
 audio in half the time it lasts.
 
-Twelve use the built library and only the calls a client makes, each in a
+Thirteen use the built library and only the calls a client makes, each in a
 process of its own. In six the threaded loop is stopped while another
 thread has the lock, which the stop waits for, also for longer than 2 s;
 while another thread waits for a signal, which goes on when it is
@@ -1030,7 +1030,9 @@ are always due leave the lock to others. In the tenth a program that the
 client starts inherits no file of the loop, and a copy of the client that
 has not become another program is refused when it connects. In the
 eleventh the library's threads have their names, and in the twelfth every
-error has a text of its own.
+error has a text of its own. In the thirteenth the client is copied again and
+again while its other threads are in the middle of calls, with the diagnostics
+on, and each copy can ask what went wrong.
 
 One plays on ALSA's null device again and again, and each time another of
 the library's allocations fails, first alone and then with all that follow
