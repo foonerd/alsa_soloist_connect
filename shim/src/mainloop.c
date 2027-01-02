@@ -404,6 +404,54 @@ loop_rests(pa_mainloop *m)
         pthread_mutex_lock(m->poll_lock);
 }
 
+/* The stream is looked at on the loop's next turn. */
+void
+shim_loop_owes(pa_stream *s)
+{
+    pa_mainloop *m = s->c->api->userdata;
+    pa_stream **at = &m->owed;
+
+    if (s->owed)
+        return;
+    while (*at)
+        at = &(*at)->owed_next;
+    *at = s;
+    s->owed = 1;
+    s->owed_next = NULL;
+}
+
+void
+shim_loop_owes_not(pa_stream *s)
+{
+    pa_stream **at;
+
+    if (!s->owed)
+        return;
+    at = &((pa_mainloop *)s->c->api->userdata)->owed;
+    while (*at && *at != s)
+        at = &(*at)->owed_next;
+    if (*at)
+        *at = s->owed_next;
+    s->owed = 0;
+}
+
+/* Each stream that is there now is looked at once. In that call it may take
+ * its place again, and the client may let go of any of them. */
+static void
+loop_pays(pa_mainloop *m)
+{
+    pa_stream *s;
+    int n = 0;
+
+    for (s = m->owed; s; s = s->owed_next)
+        n++;
+    while (n-- > 0 && (s = m->owed) != NULL) {
+        m->owed = s->owed_next;
+        s->owed = 0;
+        shim_stream_owed(s);
+    }
+}
+
 static int
 mainloop_iterate(pa_mainloop *m, int block)
 {
@@ -530,6 +578,8 @@ mainloop_iterate(pa_mainloop *m, int block)
         }
     }
 
+    loop_pays(m);
+
     /* An event that was made since the poll stands behind all that were
      * polled, and is not told of this turn. */
     nio = m->nio < m->io_turn_room ? m->nio : m->io_turn_room;
@@ -543,11 +593,6 @@ mainloop_iterate(pa_mainloop *m, int block)
 
         if (e->gone || !e->pollfd)
             continue;
-        if (e->pcm && e->userdata) {
-            shim_stream_owed(e->userdata);
-            if (e->gone)
-                continue;
-        }
         /*
          * What the descriptors of a device report is the device's to say,
          * and ALSA has it asked with all of them at once: in the device's
@@ -690,6 +735,8 @@ pa_threaded_mainloop_free(pa_threaded_mainloop *tm)
         if (let_go)
             let_go(userdata);
     }
+    for (; m->owed; m->owed = m->owed->owed_next)
+        m->owed->owed = 0;
     for (i = 0; i < m->nio; i++)
         io_release(m->io[i]);
     free(m->io);

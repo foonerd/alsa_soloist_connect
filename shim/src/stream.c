@@ -1618,6 +1618,23 @@ fail:
 static void opening_look(pa_mainloop_api *a, pa_time_event *e,
                          const struct timeval *tv, void *userdata);
 
+/* Takes the next try of the device away. */
+static void
+stream_stop_acquire(pa_stream *s)
+{
+    if (s->acquire_ev && s->c->api->time_free)
+        s->c->api->time_free(s->acquire_ev);
+    s->acquire_ev = NULL;
+    s->acquire_due = 0;
+}
+
+/* Whether the device is tried again without a call of the client. */
+static int
+stream_has_a_try(const pa_stream *s)
+{
+    return s->acquire_ev || s->acquire_due;
+}
+
 /* No memory for the timer: nobody would take the device when it comes, or
  * give it up when the card is asked back. It goes as it comes then, and the
  * stream's next try opens it again. */
@@ -1662,9 +1679,7 @@ opening_look(pa_mainloop_api *a, pa_time_event *e, const struct timeval *tv,
     if (stream_take_opening(s) < 0)
         return; /* a stream that is to play has its timer for the next try */
     shim_stream_set_output(s, 0);
-    if (s->acquire_ev && s->c->api->time_free)
-        s->c->api->time_free(s->acquire_ev);
-    s->acquire_ev = NULL;
+    stream_stop_acquire(s);
     if (s->want_running) {
         s->paused = 0;
         stream_clock_start(s);
@@ -1762,6 +1777,27 @@ shim_stream_acquire(pa_stream *s)
     return 0;
 }
 
+/* The wait for the next try is over, and this is the try. */
+static void
+stream_acquire_again(pa_stream *s)
+{
+    int waiting = s->reopen_wait;
+
+    s->reopen_wait = 0;
+    if (!s->want_running && !waiting)
+        return;
+    if (shim_stream_acquire(s) == 0) {
+        if (s->want_running) {
+            s->paused = 0;
+            stream_clock_start(s);
+            stream_output_on(s);
+        }
+        return;
+    }
+    if (s->want_running || waiting)
+        shim_stream_schedule_acquire(s);
+}
+
 static void
 acquire_retry(pa_mainloop_api *a, pa_time_event *e, const struct timeval *tv,
               void *userdata)
@@ -1772,23 +1808,20 @@ acquire_retry(pa_mainloop_api *a, pa_time_event *e, const struct timeval *tv,
     s->acquire_ev = NULL;
     if (a && a->time_free)
         a->time_free(e);
-    {
-        int waiting = s->reopen_wait;
+    stream_acquire_again(s);
+}
 
-        s->reopen_wait = 0;
-        if (!s->want_running && !waiting)
-            return;
-        if (shim_stream_acquire(s) == 0) {
-            if (s->want_running) {
-                s->paused = 0;
-                stream_clock_start(s);
-                stream_output_on(s);
-            }
-            return;
-        }
-        if (s->want_running || waiting)
-            shim_stream_schedule_acquire(s);
-    }
+/* The next try of the device, so long from now. Without memory for its timer
+ * the loop looks at the time itself: a client whose buffer is full has
+ * nothing to write and no call to make, and nobody else would try. */
+static void
+stream_acquire_after(pa_stream *s, unsigned ms)
+{
+    s->acquire_ev = shim_after_ms(s->c->api, ms, acquire_retry, s);
+    if (s->acquire_ev)
+        return;
+    s->acquire_due = now_us() + (int64_t)ms * 1000;
+    shim_loop_owes(s);
 }
 
 void
@@ -1797,14 +1830,11 @@ shim_stream_schedule_acquire(pa_stream *s)
     static const unsigned back[] = {50, 100, 200, 400, 800};
     unsigned i, ms;
 
-    if (s->acquire_ev && s->c->api->time_free) {
-        s->c->api->time_free(s->acquire_ev);
-        s->acquire_ev = NULL;
-    }
+    stream_stop_acquire(s);
     if (s->state != PA_STREAM_READY)
         return;
     if (shim_yield_requested()) {
-        s->acquire_ev = shim_after_ms(s->c->api, 50, acquire_retry, s);
+        stream_acquire_after(s, 50);
         return;
     }
     i = (unsigned)s->acquire_attempts;
@@ -1813,11 +1843,7 @@ shim_stream_schedule_acquire(pa_stream *s)
     ms = back[i];
     if (s->acquire_attempts < 5)
         s->acquire_attempts++;
-    s->acquire_ev = shim_after_ms(s->c->api, ms, acquire_retry, s);
-    /* No memory for the timer: the next write or the word to play is the
-     * try, and nothing is waited for that will not come. */
-    if (!s->acquire_ev)
-        s->reopen_wait = 0;
+    stream_acquire_after(s, ms);
 }
 
 /*
@@ -1827,10 +1853,7 @@ shim_stream_schedule_acquire(pa_stream *s)
 static void
 stream_hand_over(pa_stream *s)
 {
-    if (s->acquire_ev && s->c->api->time_free) {
-        s->c->api->time_free(s->acquire_ev);
-        s->acquire_ev = NULL;
-    }
+    stream_stop_acquire(s);
     stream_reset_acquire(s);
     stream_clock_last_look(s);
     stream_clock_freeze(s);
@@ -1935,8 +1958,9 @@ stream_schedule_reopen(pa_stream *s)
     s->ref++;
     if (shim_defer_held(s->c->api, reopen_defer, s, reopen_never_ran))
         return;
-    /* No memory for the call: the loop finds it due (shim_stream_owed). */
+    /* No memory for the call: the loop finds it due. */
     s->reopen_pending = 0;
+    shim_loop_owes(s);
     s->ref--;
 }
 
@@ -1961,10 +1985,7 @@ static void
 stream_try_at_flush(pa_stream *s)
 {
     if (stream_closes_returned(50) && s->reopen_wait) {
-        if (s->acquire_ev && s->c->api->time_free) {
-            s->c->api->time_free(s->acquire_ev);
-            s->acquire_ev = NULL;
-        }
+        stream_stop_acquire(s);
         s->reopen_wait = 0;
         stream_reset_acquire(s);
     }
@@ -2037,18 +2058,21 @@ stream_first_write(pa_stream *s)
     /* No memory for the call: the loop finds it due. */
     s->first_write_pending = 0;
     s->first_write_due = 1;
+    shim_loop_owes(s);
     s->ref--;
 }
 
 /*
- * What the loop could not be asked to do on its next turn because there was
- * no memory for the call. It asks here at each turn, for every stream that
- * has a device: neither a device that has not started nor a dead one need
- * say anything through its descriptor, and nobody else comes back to them.
+ * What the loop could not be asked for because there was no memory for the
+ * call, or for the timer. It comes here on a turn of its own, for every
+ * stream it owes something (shim_loop_owes): neither a device that has not
+ * started nor a dead one need say anything through its descriptor, a device
+ * that is to be tried again has none, and nobody else comes back to them.
  */
 void
 shim_stream_owed(pa_stream *s)
 {
+    s->ref++;
     if (s->reopen_due && !s->reopen_pending) {
         s->reopen_due = 0;
         if (s->state == PA_STREAM_READY)
@@ -2056,7 +2080,13 @@ shim_stream_owed(pa_stream *s)
     } else if (s->first_write_due) {
         s->first_write_due = 0;
         stream_first_write_now(s);
+    } else if (s->acquire_due && now_us() >= s->acquire_due) {
+        s->acquire_due = 0;
+        stream_acquire_again(s);
     }
+    if (s->first_write_due || s->acquire_due || (s->reopen_due && !s->reopen_pending))
+        shim_loop_owes(s);
+    shim_stream_unref(s);
 }
 
 /*
@@ -2436,10 +2466,7 @@ cork_run(pa_operation *op)
          * hand-over file is named. Left waiting with no timer to end the
          * wait, it refused both.
          */
-        if (s->acquire_ev && s->c->api->time_free) {
-            s->c->api->time_free(s->acquire_ev);
-            s->acquire_ev = NULL;
-        }
+        stream_stop_acquire(s);
         s->reopen_wait = 0;
         stream_reset_acquire(s);
         s->want_running = 0;
@@ -2470,7 +2497,7 @@ cork_run(pa_operation *op)
             stream_clock_start(s);
             s->paused = 0;
             stream_output_on(s);
-        } else if (!s->acquire_ev) {
+        } else if (!stream_has_a_try(s)) {
             if (shim_stream_acquire(s) == 0) {
                 s->paused = 0;
                 stream_clock_start(s);
@@ -2603,10 +2630,7 @@ pa_stream_disconnect(pa_stream *s)
     if (s->state != PA_STREAM_READY)
         return PA_ERR_BADSTATE;
     shim_log("stream disconnect\n");
-    if (s->acquire_ev && s->c->api->time_free) {
-        s->c->api->time_free(s->acquire_ev);
-        s->acquire_ev = NULL;
-    }
+    stream_stop_acquire(s);
     stream_cancel_underflow(s);
     stream_leave_opening(s);
     stream_release(s, 0);
@@ -2845,7 +2869,7 @@ pa_stream_write(pa_stream *s, const void *data, size_t nbytes,
          */
         if (s->pcm && !s->paused)
             stream_output_on(s);
-        else if (!s->pcm && s->want_running && !s->acquire_ev) {
+        else if (!s->pcm && s->want_running && !stream_has_a_try(s)) {
             if (shim_stream_acquire(s) == 0) {
                 s->paused = 0;
                 stream_output_on(s);
@@ -2867,8 +2891,8 @@ shim_stream_unref(pa_stream *s)
     if (--s->ref > 0)
         return;
     stream_leave_opening(s);
-    if (s->acquire_ev && s->c->api->time_free)
-        s->c->api->time_free(s->acquire_ev);
+    stream_stop_acquire(s);
+    shim_loop_owes_not(s);
     stream_unwatch_yield(s);
     stream_cancel_underflow(s);
     shim_context_remove_stream(s->c, s);

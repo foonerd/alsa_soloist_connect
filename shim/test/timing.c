@@ -4014,6 +4014,19 @@ comes_about(pa_threaded_mainloop *mainloop, pa_stream *stream, int taken_away)
     return so;
 }
 
+/* Lets the loop turn for so long, and gives how often the device was tried. */
+static unsigned
+tries_in(pa_threaded_mainloop *mainloop, int ms)
+{
+    const struct timespec step = {ms / 1000, (ms % 1000) * 1000000L};
+    const unsigned before = open_calls;
+
+    pa_threaded_mainloop_unlock(mainloop);
+    nanosleep(&step, NULL);
+    pa_threaded_mainloop_lock(mainloop);
+    return open_calls - before;
+}
+
 /*
  * Two things are done on the loop's next turn and not where they come up: a
  * device that has not started is written to, and a dead device is taken away.
@@ -4071,6 +4084,47 @@ no_call_cases(pa_threaded_mainloop *mainloop, pa_context *context)
     check("no call: the stream waits for another", stream->acquire_ev != NULL || open_calls > tries, 1);
     pa_stream_disconnect(stream);
     pa_stream_unref(stream);
+
+    /*
+     * A device is tried again by a timer, and that takes memory too. The
+     * buffer is full, so the client has nothing to write; it plays already,
+     * so it has no reason to say so. Nobody but the library comes back to
+     * the device, and it does, with the waits it has for every device.
+     */
+    stream = ran_empty_stream(context, "no timer: a dead device");
+    while (pa_stream_writable_size(stream) >= sizeof(dead_piece))
+        pa_stream_write(stream, dead_piece, sizeof(dead_piece), NULL, 0, PA_SEEK_RELATIVE);
+    open_error = -EBUSY;
+    timers_refused = 1;
+    stream_reopen_pcm(stream);
+    check("no timer: the dead device is taken away", stream->pcm != NULL, 0);
+    check("no timer: a wait is not tried through", tries_in(mainloop, 20), 0);
+    tries = tries_in(mainloop, 600);
+    check("no timer: the device is tried again", tries >= 2, 1);
+    check("no timer: and not at every turn", tries <= 4, 1);
+    run_operation(stream, cork_run, 1);
+    check("no timer: a paused stream tries nothing", tries_in(mainloop, 200), 0);
+    run_operation(stream, cork_run, 0);
+    tries = tries_in(mainloop, 300);
+    check("no timer: told to play, it is tried again", tries >= 1, 1);
+    run_operation(stream, cork_run, 0);
+    timers_refused = 0;
+    tries_in(mainloop, 1000);
+    check("no timer: with memory again there is one", stream->acquire_ev != NULL, 1);
+    timers_refused = 1;
+    run_operation(stream, cork_run, 1);
+    run_operation(stream, cork_run, 0);
+    pa_stream_disconnect(stream);
+    check("no timer: a disconnected stream tries nothing", tries_in(mainloop, 200), 0);
+    pa_stream_unref(stream);
+
+    /* Let go of while the loop owes it a try: of the stream, and then, with
+     * another stream, of the loop. */
+    stream = ran_empty_stream(context, "no timer: let go of");
+    stream_reopen_pcm(stream);
+    pa_stream_unref(stream);
+    check("no timer: a stream that is gone is not tried for", tries_in(mainloop, 200), 0);
+    timers_refused = 0;
     pa_threaded_mainloop_unlock(mainloop);
     pa_threaded_mainloop_stop(mainloop);
     closes_done();

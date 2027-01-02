@@ -52,6 +52,7 @@ All notable changes to the Soloist ALSA shim, `libpulse.so.0` for Spotify Solois
 - **A call that is refused for want of memory says why.** `pa_stream_new` and the calls that give an operation returned NULL, and `pa_context_errno` went on saying that all was well. It says `PA_ERR_INTERNAL` now.
 - **A stop that waits is in the log.** The line that `pa_threaded_mainloop_stop` has waited for two seconds was written only where the loop's thread was waited for. Where another thread kept the lock, or a callback did not return, the stop waited for the lock before that and said nothing.
 - **A copy of the client does not hang on the diagnostics.** With `APULSE_DIAG` set the library counted frequent calls under a lock. A client that forked while another of its threads was in such a call left its copy with the lock taken, and the copy waited for good at its first question, such as `pa_context_errno`. They are counted without a lock.
+- **A card is tried again without memory for a timer.** Where a card had died, or another program held it, and there was no memory for the timer of the next try, the library left the next try to the client. A client whose buffer is full has nothing to write and plays already, so nobody tried and the sound did not come back. The loop looks at the time itself then, with the same waits.
 
 ## [0.2.16] - 2027-01-01
 

@@ -91,6 +91,9 @@ struct pa_mainloop {
     int have_thread;
     int in_dispatch;
     pa_io_event *io_gone;
+    /* The streams with something due that there was no memory to ask the
+     * loop for. They are linked through themselves: that takes none. */
+    pa_stream *owed;
 };
 
 struct pa_threaded_mainloop {
@@ -172,6 +175,9 @@ struct pa_stream {
     int64_t clock_last_played_bytes;
     int clock_running;
     pa_time_event *acquire_ev;
+    /* When the device is tried next, by now_us, where there was no memory
+     * for that timer; 0 otherwise. */
+    int64_t acquire_due;
     /* An open of the device that is on its way, or has ended and was not
      * taken yet, and the timer that looks after one that takes long. */
     struct opening *opening;
@@ -204,6 +210,9 @@ struct pa_stream {
     int first_write_pending;
     /* There was no memory for that call: the loop makes the write itself. */
     int first_write_due;
+    /* Among those the loop owes something, and the next of them. */
+    int owed;
+    pa_stream *owed_next;
     /* The frames the device took since it was last prepared, when it took
      * the first of them, by now_us, and how often in a row it has stopped
      * since without having played them. */
@@ -268,6 +277,8 @@ void shim_stream_unref(pa_stream *s);
 void shim_context_unref(pa_context *c);
 void shim_stream_poll_error(pa_stream *s);
 void shim_stream_owed(pa_stream *s);
+void shim_loop_owes(pa_stream *s);
+void shim_loop_owes_not(pa_stream *s);
 pa_io_event *shim_io_new_pcm(pa_mainloop_api *a, snd_pcm_t *pcm,
                              const struct pollfd *asks, int nasks,
                              pa_io_event_flags_t events, pa_io_event_cb_t cb,

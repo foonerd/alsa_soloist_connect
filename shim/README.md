@@ -935,13 +935,14 @@ an audio device:
   client made in the same call;
 - an operation that two threads let go of at once: each time is counted;
 - a loop that the library did not make, for which there is no context;
-- a loop that has no memory for a call of the library: the first write to a
-  device is made, and a dead device is taken away, all the same;
+- a loop that has no memory for a call of the library, or for a timer: the
+  first write to a device is made, a dead device is taken away, and a device
+  that is waited for is tried again, with the same waits, all the same;
 - a client that lets go of its stream, or of the context, in a call the
   library makes to it: what the library still works on is there until it
   is done.
 
-Three of the thirty are a second build of the same program without
+Three of the thirty-three are a second build of the same program without
 the two calls of alsa-lib 1.1.2, which is how the library finds an older
 alsa-lib: the lookup updates the configuration and goes by the global
 one, and the tests of a card that is waited for and of a device that
