@@ -4323,6 +4323,26 @@ formats_cases(pa_context *context)
         check("formats: a stream without a rate", pa_stream_new(context, "formats", &spec, NULL) != NULL, 0);
         check("formats: what the context says of it", pa_context_errno(context), PA_ERR_INVALID);
     }
+    /* As fast as PulseAudio takes one, 768 kHz and the hundredth it allows
+     * for, and no faster. Whether the card does it is the card's to say. */
+    {
+        static const struct { uint32_t rate; int made; } rates[] = {
+            {1, 1}, {192000, 1}, {384000, 1}, {768000, 1}, {775680, 1}, {775681, 0}, {4000000000U, 0}, {UINT32_MAX, 0}};
+        size_t k;
+
+        for (k = 0; k < sizeof(rates) / sizeof(rates[0]); k++)
+        {
+            pa_sample_spec spec = {PA_SAMPLE_FLOAT32LE, rates[k].rate, 2};
+            pa_stream *stream = pa_stream_new(context, "formats", &spec, NULL);
+
+            snprintf(name, sizeof(name), "formats: a stream at %u Hz", (unsigned)rates[k].rate);
+            check(name, stream != NULL, rates[k].made);
+            if (stream)
+                pa_stream_unref(stream);
+            else
+                check("formats: what the context says of that", pa_context_errno(context), PA_ERR_INVALID);
+        }
+    }
 }
 
 /*

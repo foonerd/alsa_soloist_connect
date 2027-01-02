@@ -2355,6 +2355,11 @@ stream_alloc(pa_context *c, const pa_sample_spec *ss)
     return s;
 }
 
+/* The fastest stream PulseAudio takes since its version 17: 768 kHz and a
+ * hundredth. PA_RATE_MAX in the headers here is that of an older one. The
+ * lengths in bytes that a client is told have 32 bits. */
+#define RATE_MOST (768000U * 101 / 100)
+
 SHIM_EXPORT
 pa_stream *
 pa_stream_new(pa_context *c, const char *name, const pa_sample_spec *ss,
@@ -2367,7 +2372,8 @@ pa_stream_new(pa_context *c, const char *name, const pa_sample_spec *ss,
     shim_api("pa_stream_new");
     if (!c)
         return NULL;
-    if (!ss || !ss->rate || !ss->channels || ss->channels > PA_CHANNELS_MAX ||
+    if (!ss || !ss->rate || ss->rate > RATE_MOST ||
+        !ss->channels || ss->channels > PA_CHANNELS_MAX ||
         (unsigned)ss->format >= PA_SAMPLE_MAX)
         err = PA_ERR_INVALID;
     else if (client_format(ss->format) == SND_PCM_FORMAT_UNKNOWN)
