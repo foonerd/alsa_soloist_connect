@@ -255,8 +255,13 @@ set_volume_run(pa_operation *op)
     unsigned i;
 
     if (s) {
+        const pa_volume_t before = s->volume[0];
+
         for (i = 0; i < op->volume.channels && i < PA_CHANNELS_MAX; i++)
             s->volume[i] = op->volume.values[i];
+        if (s->volume[0] != before)
+            shim_log("volume %u of %u%s\n", s->volume[0], PA_VOLUME_NORM,
+                     shim_external_volume() ? ", left to the mixer" : "");
     }
     if (op->cb)
         ((pa_context_success_cb_t)op->cb)(op->c, 1, op->userdata);

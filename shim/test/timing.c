@@ -4739,6 +4739,16 @@ setting_cases(pa_context *context)
         {"abc", 0, 1},      {"--6", 0, 1},      {"-", 0, 1},         {".", 0, 1},
         {"\xe2\x88\x92" "6", 0, 1},
     };
+    static const struct {
+        pa_volume_t asked;
+        int external;
+        const char *what, *line;
+    } volumes[] = {
+        {65535, 0, "full in 16 bits", "volume 65535 of 65536\n"},
+        {65535, 0, "the same again", NULL},
+        {32768, 0, "a half", "volume 32768 of 65536\n"},
+        {65535, 1, "the mixer's", "volume 65535 of 65536, left to the mixer\n"},
+    };
     /* At 44.1 kHz in float a millisecond is 352.8 bytes. Soloist asks for
      * two seconds here; a cap makes that less and never more. */
     static const struct {
@@ -4798,6 +4808,32 @@ setting_cases(pa_context *context)
         pa_stream_unref(stream);
     }
     unsetenv("APULSE_MAX_TLENGTH_MS");
+
+    /* The volume the client asks for is in the log: once for each change, and
+     * with whether the library is the one that applies it. */
+    stream = pa_stream_new(context, "settings", &spec, NULL);
+    for (k = 0; k < sizeof(volumes) / sizeof(volumes[0]); k++)
+    {
+        pa_cvolume volume;
+        pa_operation *operation;
+
+        pa_cvolume_set(&volume, 2, volumes[k].asked);
+        if (volumes[k].external)
+            setenv("APULSE_EXTERNAL_VOLUME", "1", 1);
+        said_begin();
+        keep_begin(context);
+        operation = pa_context_set_sink_input_volume(context, pa_stream_get_index(stream), &volume, NULL, NULL);
+        keep_end(context);
+        run_deferred(context);
+        pa_operation_unref(operation);
+        said = said_end();
+        unsetenv("APULSE_EXTERNAL_VOLUME");
+        snprintf(what, sizeof(what), "volume %u, %s: the lines", volumes[k].asked, volumes[k].what);
+        check(what, lines_with(said, "soloist-shim: volume "), volumes[k].line ? 1 : 0);
+        if (volumes[k].line)
+            check(what, lines_with(said, volumes[k].line), 1);
+    }
+    pa_stream_unref(stream);
 }
 
 int main(int argc, char **argv)

@@ -458,6 +458,7 @@ Every line the library can print:
 | `pcm rate R refused (near=N)` | the card does not do rate `R`; use `plughw` or `plug`; written once, as the line above |
 | `cork 1 pcm=1` / `cork 0 pcm=1` | pause / play; `pcm=1` means the card is open |
 | `flush ring pcm=1 drop_unsafe=0 avail=N` | a seek or a track change discarded the queued audio; `drop_unsafe=1` says that a `prepare` left the device dead earlier on this stream, and that this flush closes the device and opens it again. A negative `avail` is the device answering the flush with an error; but for -11 and -77 that device is closed and opened again too |
+| `volume V of 65536` | Soloist set its volume to `V`, and the library scales the samples to it; `65535` and `65536` are both full, and leave them as they are. With `left to the mixer` behind it `APULSE_EXTERNAL_VOLUME` is set and the library does not touch them. Written when the volume changes |
 | `write N -> M queued=Q paused=P pcm=C` | one of the first eight writes; `M < N` is a write of which only a part was kept, because the library holds 4 MiB, or the stream's `maxlength`, already |
 | `write N refused: WHY` | the write was not whole frames, or the stream is not connected; nothing of it was kept |
 | `write N asks for another place (offset=O seek=S), appended` | the program asked to write at another place of the stream than its end, which the library does not do; the audio follows what was written before |
