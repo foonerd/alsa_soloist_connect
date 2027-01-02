@@ -436,7 +436,7 @@ timer_due(pa_context *context, pa_stream *stream)
 static void
 told_to(pa_stream *stream, uint32_t paused)
 {
-    pa_operation *operation = shim_op_new(stream->c->api, cork_run);
+    pa_operation *operation = shim_op_new(stream->c, cork_run);
 
     operation->s = stream;
     operation->idx = paused;
@@ -447,7 +447,7 @@ told_to(pa_stream *stream, uint32_t paused)
 static void
 flushed(pa_stream *stream)
 {
-    pa_operation *operation = shim_op_new(stream->c->api, flush_run);
+    pa_operation *operation = shim_op_new(stream->c, flush_run);
 
     operation->s = stream;
     flush_run(operation);

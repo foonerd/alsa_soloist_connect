@@ -26,6 +26,7 @@
 /* What a client ends with: TAKEN, and 1 and 2 for the two pieces it heard. */
 #define TAKEN 4
 #define HEARD (TAKEN + 3)
+#define NO_REASON 8 /* refused, and the context says that all is well */
 
 static int fails_at = NEVER;
 static int fails_on;
@@ -111,15 +112,20 @@ sink_input(pa_context *context, const pa_sink_input_info *info, int end, void *u
     (void)userdata;
 }
 
+static unsigned without_reason;
+
 /* Plays or pauses, and does it again when the call came to nothing. */
 static void
-cork(pa_stream *stream, int b)
+cork(pa_context *context, pa_stream *stream, int b)
 {
     pa_operation *operation = NULL;
     int k;
 
     for (k = 0; !operation && k < 3; k++)
+    {
         operation = pa_stream_cork(stream, b, NULL, NULL);
+        without_reason += !operation && pa_context_errno(context) == PA_OK;
+    }
     pa_operation_unref(operation);
 }
 
@@ -161,20 +167,20 @@ session(pa_threaded_mainloop *loop, pa_context *context)
         stream = pa_stream_new_with_proplist(context, "memory", &spec, NULL, properties);
     pa_proplist_free(properties);
     if (!stream)
-        return 0;
+        return pa_context_errno(context) == PA_OK ? NO_REASON : 0;
     pa_stream_set_underflow_callback(stream, underflow, NULL);
     pa_stream_set_started_callback(stream, nothing, NULL);
     if (pa_stream_connect_playback(stream, NULL, NULL, PA_STREAM_START_CORKED, NULL, NULL) == 0)
     {
         for (k = 0; k < 3; k++)
             pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE);
-        cork(stream, 0);
+        cork(context, stream, 0);
         good = TAKEN + played(loop, stream, patience);
         pa_operation_unref(pa_stream_update_timing_info(stream, NULL, NULL));
         pa_cvolume_set(&volume, 2, PA_VOLUME_NORM / 2);
         pa_operation_unref(pa_context_set_sink_input_volume(context, pa_stream_get_index(stream), &volume, NULL, NULL));
         pa_operation_unref(pa_context_get_sink_input_info(context, pa_stream_get_index(stream), sink_input, NULL));
-        cork(stream, 1);
+        cork(context, stream, 1);
         pa_operation_unref(pa_stream_flush(stream, NULL, NULL));
         pa_threaded_mainloop_unlock(loop);
         sleep_ms(30);
@@ -183,8 +189,10 @@ session(pa_threaded_mainloop *loop, pa_context *context)
         /* More than there is room for, so the library's buffer grows. */
         for (k = 0; k < 30; k++)
             pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE);
-        cork(stream, 0);
+        cork(context, stream, 0);
         good += 2 * played(loop, stream, patience);
+        if (without_reason)
+            good = NO_REASON;
     }
     pa_context_disconnect(context);
     pa_stream_unref(stream);

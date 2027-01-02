@@ -2299,8 +2299,10 @@ stream_alloc(pa_context *c, const pa_sample_spec *ss)
     pa_stream *s = calloc(1, sizeof(*s));
     unsigned i;
 
-    if (!s)
+    if (!s) {
+        c->error = PA_ERR_INTERNAL;
         return NULL;
+    }
     s->ref = 1;
     s->c = c;
     s->idx = (uint32_t)c->next_idx++;
@@ -2487,7 +2489,7 @@ SHIM_EXPORT
 pa_operation *
 pa_stream_cork(pa_stream *s, int b, pa_stream_success_cb_t cb, void *userdata)
 {
-    pa_operation *op = shim_op_new(s->c->api, cork_run);
+    pa_operation *op = shim_op_new(s->c, cork_run);
 
     shim_api("pa_stream_cork");
     if (!op)
@@ -2582,7 +2584,7 @@ SHIM_EXPORT
 pa_operation *
 pa_stream_flush(pa_stream *s, pa_stream_success_cb_t cb, void *userdata)
 {
-    pa_operation *op = shim_op_new(s->c->api, flush_run);
+    pa_operation *op = shim_op_new(s->c, flush_run);
 
     shim_api("pa_stream_flush");
     if (!op)
@@ -2684,7 +2686,7 @@ pa_operation *
 pa_stream_update_timing_info(pa_stream *s, pa_stream_success_cb_t cb,
                              void *userdata)
 {
-    pa_operation *op = shim_op_new(s->c->api, update_timing_run);
+    pa_operation *op = shim_op_new(s->c, update_timing_run);
 
     shim_api_hot("pa_stream_update_timing_info");
     if (!op)

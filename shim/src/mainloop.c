@@ -934,7 +934,8 @@ shim_defer_held(pa_mainloop_api *api, pa_defer_event_cb_t cb, void *userdata,
 }
 
 /* Gives the client its operation, or NULL when there is no memory for the
- * call: the operation is gone then, and the client is not answered. */
+ * call: the operation is gone then, the client is not answered, and the
+ * context has the reason. */
 pa_operation *
 shim_op_launch(pa_operation *op)
 {
@@ -947,6 +948,7 @@ shim_op_launch(pa_operation *op)
         op->c->ref++;
     if (shim_defer_held(op->api, op_defer, op, op_never_ran))
         return op;
+    (op->c ? op->c : op->s->c)->error = PA_ERR_INTERNAL;
     if (op->s)
         shim_stream_unref(op->s);
     if (op->c)

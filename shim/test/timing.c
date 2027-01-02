@@ -393,7 +393,7 @@ underflow(pa_stream *stream, void *userdata)
 static void
 run_operation(pa_stream *stream, void (*run)(pa_operation *), uint32_t value)
 {
-    pa_operation *operation = shim_op_new(stream->c->api, run);
+    pa_operation *operation = shim_op_new(stream->c, run);
 
     operation->s = stream;
     operation->idx = value;
@@ -4215,7 +4215,7 @@ lets_go(void *operation)
 static void
 let_go_by_two_cases(pa_context *context)
 {
-    pa_operation *operation = shim_op_new(context->api, NULL);
+    pa_operation *operation = shim_op_new(context, NULL);
     pthread_t one, two;
 
     operation->ref += 2 * LETS_GO;

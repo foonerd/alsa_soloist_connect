@@ -180,7 +180,7 @@ pa_operation *
 pa_context_subscribe(pa_context *c, pa_subscription_mask_t m,
                      pa_context_success_cb_t cb, void *userdata)
 {
-    pa_operation *op = shim_op_new(c->api, subscribe_run);
+    pa_operation *op = shim_op_new(c, subscribe_run);
 
     shim_api("pa_context_subscribe");
     if (!op)
@@ -236,7 +236,7 @@ pa_operation *
 pa_context_get_sink_input_info(pa_context *c, uint32_t idx,
                                pa_sink_input_info_cb_t cb, void *userdata)
 {
-    pa_operation *op = shim_op_new(c->api, sink_input_run);
+    pa_operation *op = shim_op_new(c, sink_input_run);
 
     shim_api("pa_context_get_sink_input_info");
     if (!op)
@@ -274,7 +274,7 @@ pa_context_set_sink_input_volume(pa_context *c, uint32_t idx,
                                  const pa_cvolume *v,
                                  pa_context_success_cb_t cb, void *userdata)
 {
-    pa_operation *op = shim_op_new(c->api, set_volume_run);
+    pa_operation *op = shim_op_new(c, set_volume_run);
 
     shim_api("pa_context_set_sink_input_volume");
     if (!op)

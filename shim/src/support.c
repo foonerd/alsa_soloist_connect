@@ -819,16 +819,19 @@ pa_operation_unref(pa_operation *o)
     free(o);
 }
 
+/* NULL when there is no memory for it, and the context has the reason. */
 pa_operation *
-shim_op_new(pa_mainloop_api *api, void (*run)(pa_operation *))
+shim_op_new(pa_context *c, void (*run)(pa_operation *))
 {
     pa_operation *op = calloc(1, sizeof(*op));
 
-    if (!op)
+    if (!op) {
+        c->error = PA_ERR_INTERNAL;
         return NULL;
+    }
     op->ref = 1;
     op->state = PA_OPERATION_RUNNING;
-    op->api = api;
+    op->api = c->api;
     op->run = run;
     return op;
 }
