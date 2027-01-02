@@ -578,6 +578,15 @@ scale(void *buf, size_t bytes, const pa_sample_spec *ss, const float *g)
                 scale_sample(buf, i * channels + ch, ss->format, g[ch]);
 }
 
+/* A client that counts its volume in 16 bits, as Soloist does, has 65535 for
+ * full, one short of PA_VOLUME_NORM. That step is not heard, but taken as a
+ * gain it changes every sample of a track that is to come out as it is. */
+static float
+volume_gain(pa_volume_t v)
+{
+    return v == PA_VOLUME_NORM - 1 ? 1.f : (float)v / (float)PA_VOLUME_NORM;
+}
+
 /* The client's volume and the trim, in one step: an integer sample that the
  * one takes beyond the end of its format may be brought back by the other. */
 void
@@ -593,7 +602,7 @@ shim_apply_gain(void *buf, size_t bytes, const pa_volume_t *vol,
     if ((!vol && trim == 1.f) || !buf || !ss || ss->channels > PA_CHANNELS_MAX)
         return;
     for (ch = 0; ch < ss->channels; ch++)
-        g[ch] = vol ? (float)vol[ch] / (float)PA_VOLUME_NORM * trim : trim;
+        g[ch] = vol ? volume_gain(vol[ch]) * trim : trim;
     scale(buf, bytes, ss, g);
 }
 

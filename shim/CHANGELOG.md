@@ -47,6 +47,7 @@ All notable changes to the Soloist ALSA shim, `libpulse.so.0` for Spotify Solois
 - **Playback starts, and a dead card is replaced, also when memory is short.** Both are done on the loop's next turn, and asking for that turn takes a few bytes. Without them a card that says it is ready only once it runs was never started, and a dead card that does not report its death was kept. The loop looks itself now. New test `timing-no-call`.
 - **A loop that is not the library's own is refused.** `pa_context_new` took any loop, and the first stream that opened a card on a client's own one wrote into that client's memory. It returns NULL for such a loop now. Soloist uses the library's. New test `timing-own-loop`.
 - **The log names Soloist's calls and no others.** When the library let go of a stream it had held for itself, the log said `pa_stream_unref` as if Soloist had called it, and such lines used up the eight that are written for a call.
+- **Full volume leaves the samples as they are.** Soloist counts its volume in 16 bits, so full is 65535, and the library divided that by PulseAudio's 65536. At full volume every sample came out 0.00013 dB down. Nobody can hear that, but a 16-bit track was no longer one: a DAC that shows what it is given showed 32 bits. 65535 is full now. It concerns players without a mixer of their own, where the library applies the volume; with `APULSE_EXTERNAL_VOLUME=1` the samples were not touched.
 
 ## [0.2.16] - 2027-01-01
 

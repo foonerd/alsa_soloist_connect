@@ -4361,7 +4361,9 @@ volume_cases(void)
     static const pa_volume_t down[PA_CHANNELS_MAX] = {PA_VOLUME_NORM / 2, PA_VOLUME_NORM / 4},
                              up[PA_CHANNELS_MAX] = {PA_VOLUME_NORM * 8, PA_VOLUME_NORM * 8},
                              mute[PA_CHANNELS_MAX] = {0},
-                             full[PA_CHANNELS_MAX] = {PA_VOLUME_NORM, PA_VOLUME_NORM};
+                             full[PA_CHANNELS_MAX] = {PA_VOLUME_NORM, PA_VOLUME_NORM},
+                             /* full for a client that counts in 16 bits, as Soloist does */
+                             full16[PA_CHANNELS_MAX] = {PA_VOLUME_NORM - 1, PA_VOLUME_NORM - 1};
     size_t k, side, frame;
 
     for (k = 0; k < sizeof(forms) / sizeof(forms[0]); k++)
@@ -4410,12 +4412,38 @@ volume_cases(void)
                     memcmp(buf + (frame * 2 + 1) * bytes, forms[k].plain[1], bytes) != 0;
         snprintf(name, sizeof(name), "volume: %s, full: frames that are changed", forms[k].name);
         check(name, side, 0);
+        shim_apply_gain(buf, 3 * 2 * bytes, full16, &spec);
+        for (frame = 0, side = 0; frame < 3; frame++)
+            side += memcmp(buf + frame * 2 * bytes, forms[k].plain[0], bytes) != 0 ||
+                    memcmp(buf + (frame * 2 + 1) * bytes, forms[k].plain[1], bytes) != 0;
+        snprintf(name, sizeof(name), "volume: %s, full in 16 bits: frames that are changed", forms[k].name);
+        check(name, side, 0);
         shim_apply_gain(buf, 3 * 2 * bytes, mute, &spec);
         /* A float may be silent and have a sign. */
         for (frame = 0; frame < 3 * 2 * bytes; frame++)
             buf[frame] &= forms[k].format == PA_SAMPLE_FLOAT32LE || forms[k].format == PA_SAMPLE_FLOAT32BE ? 0x7f : 0xff;
         snprintf(name, sizeof(name), "volume: %s, none: it is silent", forms[k].name);
         check(name, memcmp(buf, silent, 3 * 2 * bytes), 0);
+    }
+
+    /* Every sample of 16 bits that Soloist plays as a float comes out as it was
+     * at full volume, and a step below full is a step below. */
+    {
+        const pa_sample_spec spec = {PA_SAMPLE_FLOAT32NE, 44100, 2};
+        const pa_volume_t below[PA_CHANNELS_MAX] = {PA_VOLUME_NORM - 2, PA_VOLUME_NORM - 2};
+        float pair[2];
+        int sample, changed = 0;
+
+        for (sample = -32768; sample < 32768; sample++)
+        {
+            pair[0] = pair[1] = (float)sample / 32768.f;
+            shim_apply_gain(pair, sizeof(pair), full16, &spec);
+            changed += pair[0] != (float)sample / 32768.f || pair[1] != pair[0];
+        }
+        check("volume: 16-bit samples that are changed at full", changed, 0);
+        pair[0] = pair[1] = 1.f;
+        shim_apply_gain(pair, sizeof(pair), below, &spec);
+        check("volume: a step below full is a step below", pair[0] == 65534.f / 65536.f && pair[1] == pair[0], 1);
     }
 
     /* Three times as loud and 12 dB down is three quarters in the end, and no
