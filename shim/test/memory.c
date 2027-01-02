@@ -23,6 +23,9 @@
 
 #define PIECE 32768
 #define NEVER 1000000
+/* What a client ends with: TAKEN, and 1 and 2 for the two pieces it heard. */
+#define TAKEN 4
+#define HEARD (TAKEN + 3)
 
 static int fails_at = NEVER;
 static int fails_on;
@@ -166,7 +169,7 @@ session(pa_threaded_mainloop *loop, pa_context *context)
         for (k = 0; k < 3; k++)
             pa_stream_write(stream, samples, sizeof(samples), NULL, 0, PA_SEEK_RELATIVE);
         cork(stream, 0);
-        good = played(loop, stream, patience);
+        good = TAKEN + played(loop, stream, patience);
         pa_operation_unref(pa_stream_update_timing_info(stream, NULL, NULL));
         pa_cvolume_set(&volume, 2, PA_VOLUME_NORM / 2);
         pa_operation_unref(pa_context_set_sink_input_volume(context, pa_stream_get_index(stream), &volume, NULL, NULL));
@@ -188,7 +191,8 @@ session(pa_threaded_mainloop *loop, pa_context *context)
     return good;
 }
 
-/* One client from its start to its end: 3 when it heard both pieces. */
+/* One client from its start to its end: HEARD when it heard both pieces, and 0
+ * when the library refused it. */
 static int
 client(void)
 {
@@ -267,9 +271,10 @@ main(void)
     unsetenv("APULSE_YIELD_PATH");
     alone();
     answer = client_apart(NEVER, 0);
-    if (answer != 203)
+    if (answer != 200 + HEARD)
     {
-        fprintf(stderr, "FAIL with all the memory there is: the client ended with %d, not with 203\n", answer);
+        fprintf(stderr, "FAIL with all the memory there is: the client ended with %d, not with %d\n", answer,
+                200 + HEARD);
         return 1;
     }
     for (and_on = 0; and_on < 2; and_on++)
@@ -281,7 +286,7 @@ main(void)
                 break;
             /* 0: the library has refused the client, and said so. */
             refused += answer == 0;
-            if (answer > 3 || (!and_on && answer != 0 && answer != 3))
+            if (answer > HEARD || (!and_on && answer != 0 && answer != HEARD))
             {
                 failures++;
                 fprintf(stderr, "FAIL allocation %d%s: the client ended with %d\n", at,
@@ -289,7 +294,7 @@ main(void)
             }
         }
         last = at;
-        if (answer != 203)
+        if (answer != 200 + HEARD)
         {
             failures++;
             fprintf(stderr, "FAIL after the last allocation: the client ended with %d\n", answer);
